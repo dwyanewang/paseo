@@ -2,5 +2,5 @@
 # sync-rw-main-branches.sh removes merged PRs; new entries are explicit only.
 # Each entry records the main/head pair last semantically reviewed.
 
-refactor/provider-history-read # PR #4473 # reviewed-main:08298dcc10743ed609314bd16db96352b831bb03 # reviewed-head:d0d67809111c34dbe5347bbc446633a619b5110c
+refactor/provider-history-read # PR #4473 # reviewed-main:08298dcc10743ed609314bd16db96352b831bb03 # reviewed-head:314d7976913d5e3acb2c202990c4b5b55dafd408
 feat/plugin-host-infrastructure # Temporary personal overlay # reviewed-main:08298dcc10743ed609314bd16db96352b831bb03 # reviewed-head:2319282d3bda57cb70100e377f0483b8d47339dc
