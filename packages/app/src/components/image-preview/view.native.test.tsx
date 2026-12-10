@@ -2,6 +2,7 @@
  * @vitest-environment jsdom
  */
 import React from "react";
+import { ActionRegistryProvider, createActionRegistry, createActionScopeStore } from "@/actions";
 import { en } from "@/i18n/resources/en";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -66,14 +67,18 @@ afterEach(() => {
 });
 
 function renderPreview(uri = "file:///cache/chat-image.png") {
+  const scopes = createActionScopeStore();
+  const actions = createActionRegistry({ scopes });
   render(
-    <ImagePreview
-      uri={uri}
-      attachment={null}
-      fileName="chat-image.png"
-      accessibilityLabel="Preview image"
-      testID="attachment-lightbox"
-    />,
+    <ActionRegistryProvider actions={actions} scopes={scopes}>
+      <ImagePreview
+        uri={uri}
+        attachment={null}
+        fileName="chat-image.png"
+        accessibilityLabel="Preview image"
+        testID="attachment-lightbox"
+      />
+    </ActionRegistryProvider>,
   );
   openMenu();
 }
