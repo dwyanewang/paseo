@@ -121,7 +121,7 @@ interface PersistedRelationship {
   };
   credential?: { secret: string };
   enrollment?: { token: string };
-  identity?: { serverId: string; daemonPublicKey: string };
+  identity?: { serverId: string; daemonKeyFingerprint: string };
 }
 
 export interface RelationshipInvocationSnapshot {
@@ -1078,15 +1078,15 @@ export class HubRelationshipHarness {
     );
   }
 
-  ownedAgentDiagnostic(agentId: string): {
+  async ownedAgentDiagnostic(agentId: string): Promise<{
     lifecycle: string;
     lastError?: string;
     assistantText?: string;
     timelineTypes: string[];
-  } {
+  }> {
     const agent = this.daemon!.agentManager.getAgent(agentId);
     if (!agent) throw new Error(`Owned agent ${agentId} does not exist`);
-    const timeline = this.daemon!.agentManager.getTimeline(agentId);
+    const timeline = await this.daemon!.agentManager.getTimeline(agentId);
     const assistantText = timeline
       .flatMap((item) => (item.type === "assistant_message" ? [item.text] : []))
       .join("");
@@ -1370,6 +1370,16 @@ export class HubRelationshipHarness {
 
   loggableValues(status: Record<string, unknown>): string {
     return JSON.stringify({ status, logs: this.logs });
+  }
+
+  homePath(): string {
+    return this.paseoHome;
+  }
+
+  daemonPublicKeyB64(): string {
+    const file = path.join(this.paseoHome, "daemon-keypair.json");
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as { publicKeyB64: string };
+    return parsed.publicKeyB64;
   }
 
   relationshipFile(): PersistedRelationship | null {

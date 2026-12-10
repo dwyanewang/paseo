@@ -12,6 +12,8 @@ import {
 import { ModelProviderGlyph } from "@/components/model-browser";
 import type { ModelPickerActions } from "@/components/model-browser-panes";
 import {
+  CollapsibleProfilesCard,
+  getSheetSearchFooterStyle,
   MobileModelPageView,
   SheetSearchDock,
   useMobileModelPage,
@@ -21,6 +23,7 @@ import type { ContextBridge } from "@/components/ui/isolated-bottom-sheet-modal"
 import type { KeyboardInputEvent } from "@/keyboard";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
 import { ICON_SIZE } from "@/styles/theme";
+import { KeyboardToggleClose } from "@/hooks/use-keyboard-toggle";
 import { AGENT_SHEET_HOME, resolveAgentSheetEscape, type AgentSheetPage } from "./model-sheet-flow";
 import {
   AgentSheetHome,
@@ -36,6 +39,8 @@ const ESCAPE_KEYS = ["Escape"] as const;
 export interface AgentSettingsDrawerProps {
   visible: boolean;
   onClose: () => void;
+  /** The keyboard action that opened the drawer; it closes it too. */
+  toggleActionId?: string;
   contextBridge: ContextBridge | null;
   providers: readonly ProviderSelectorProvider[];
   selectedProvider: string;
@@ -65,6 +70,7 @@ export interface AgentSettingsDrawerProps {
 export function AgentSettingsDrawer({
   visible,
   onClose,
+  toggleActionId,
   contextBridge,
   providers,
   selectedProvider,
@@ -86,6 +92,11 @@ export function AgentSettingsDrawer({
 }: AgentSettingsDrawerProps) {
   const { t } = useTranslation();
   const [page, setPage] = useState<AgentSheetPage>(AGENT_SHEET_HOME);
+  // Profiles open on Home for a new agent, where a profile is the quickest way to configure it.
+  // `null` until the user toggles the card in this opening.
+  const [profilesToggled, setProfilesToggled] = useState<boolean | null>(null);
+  const profilesExpanded =
+    profilesToggled ?? (profiles?.target === "draft" && profiles.rows.length > 0);
   // Select pages search with this; the Model page keeps its own.
   const [pageQuery, setPageQuery] = useState("");
   const [pageSearchKey, setPageSearchKey] = useState(0);
@@ -93,9 +104,15 @@ export function AgentSettingsDrawer({
     providers,
     profiles: profiles?.rows ?? null,
     canCreateProfile: Boolean(onEditProfiles),
+    // Profiles lives directly on Agent settings Home above Model; unified search still covers it.
+    showProfilesSection: false,
     selectedProvider,
     selectedModel,
   });
+
+  const toggleProfiles = useCallback(() => {
+    setProfilesToggled(!profilesExpanded);
+  }, [profilesExpanded]);
 
   const goTo = useCallback((next: AgentSheetPage) => {
     Keyboard.dismiss();
@@ -116,6 +133,7 @@ export function AgentSettingsDrawer({
   const close = useCallback(() => {
     Keyboard.dismiss();
     setPage(AGENT_SHEET_HOME);
+    setProfilesToggled(null);
     setPageQuery("");
     modelPage.reset();
     onClose();
@@ -262,15 +280,39 @@ export function AgentSettingsDrawer({
 
   const topCard = useMemo(
     () => (
-      <AgentSheetTopCard
-        selectedProvider={selectedProvider}
-        serverId={serverId}
-        selectedModelLabel={selectedModelLabel}
-        disabled={disabled}
-        onOpenModel={openModel}
-      />
+      <View style={styles.topStack}>
+        {profiles !== null ? (
+          <CollapsibleProfilesCard
+            profiles={profiles.rows}
+            expanded={profilesExpanded}
+            onToggle={toggleProfiles}
+            serverId={serverId}
+            onApplyProfile={handleApplyProfile}
+            onEditProfiles={onEditProfiles ? handleEditProfiles : undefined}
+          />
+        ) : null}
+        <AgentSheetTopCard
+          selectedProvider={selectedProvider}
+          serverId={serverId}
+          selectedModelLabel={selectedModelLabel}
+          disabled={disabled}
+          onOpenModel={openModel}
+        />
+      </View>
     ),
-    [disabled, openModel, selectedModelLabel, selectedProvider, serverId],
+    [
+      disabled,
+      handleApplyProfile,
+      handleEditProfiles,
+      onEditProfiles,
+      openModel,
+      profiles,
+      profilesExpanded,
+      selectedModelLabel,
+      selectedProvider,
+      serverId,
+      toggleProfiles,
+    ],
   );
 
   let body: ReactNode;
@@ -319,11 +361,13 @@ export function AgentSettingsDrawer({
       snapPoints={SNAP_POINTS}
       scrollable={false}
       footer={footer}
+      footerContainerStyle={getSheetSearchFooterStyle()}
       keyboard={keyboard}
       contentStyle={styles.sheetBody}
       contextBridge={contextBridge}
       testID="agent-controls-model-sheet"
     >
+      <KeyboardToggleClose actionId={toggleActionId} onClose={close} />
       {/* Keyed by page, so each page opens at its top. */}
       <View key={pageKey(page)} style={styles.page}>
         {body}
@@ -410,12 +454,15 @@ function SelectSearchDock({
   );
 }
 
-const styles = StyleSheet.create(() => ({
+const styles = StyleSheet.create((theme) => ({
   sheetBody: {
     paddingHorizontal: 0,
     paddingTop: 0,
     paddingBottom: 0,
     gap: 0,
+  },
+  topStack: {
+    gap: theme.spacing[3],
   },
   page: {
     flex: 1,

@@ -16,6 +16,7 @@ import {
   openSettingsFromCompactSidebar,
   captureCompactSidebarContext,
   expectCompactSidebarOpen,
+  expectCompactSidebarListOnScreen,
   closeCompactSidebar,
   scrollSettingsSidebarToEnd,
   revealSettingsSidebarSection,
@@ -35,7 +36,16 @@ import {
   expectSettingsHeader,
   openAddHostFlow,
   selectHostConnectionType,
-  toggleHostAdvanced,
+  selectDirectConnectionMode,
+  expectDirectConnectionMode,
+  expectDirectFormModeDisabled,
+  connectDirectHost,
+  connectDirectHostExpectingPassword,
+  pasteIntoDirectHost,
+  pasteClipboardIntoDirectField,
+  pasteIntoMiddleOfDirectHost,
+  typeDirectHostCharacters,
+  fillDirectHostPromptPassword,
   openCompactSettings,
   expectCompactSettingsList,
   expectSettingsSidebarVisible,
@@ -55,6 +65,7 @@ import {
   toggleDirectHostSsl,
   expectDirectHostUriValue,
   expectDirectHostUriHidden,
+  expectDirectFormFullyVisible,
   expectDiagnosticsContent,
   expectAboutContent,
   expectGeneralContent,
@@ -70,10 +81,18 @@ import {
   activateSidebarHostSettingsWithKeyboard,
   bindCommandCenterToEnter,
 } from "../support/helpers/settings";
+import { expectHostsSettingsOpen, manageHostsButton } from "../support/helpers/hosts";
 import { getServerId } from "../support/helpers/server-id";
+import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
 import { expectAppRoute } from "../support/helpers/route-assertions";
+import {
+  openCommandCenterWithShortcut,
+  selectCommandCenterTab,
+} from "../support/helpers/command-center";
+import { selectSidebarStatusGrouping } from "../support/helpers/sidebar";
 import { clickNewChat, gotoWorkspace } from "../support/helpers/launcher";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
+import { chooseFromPhoneMore } from "../support/helpers/phone-sidebar";
 
 async function openWorkspace(
   page: import("@playwright/test").Page,
@@ -101,24 +120,25 @@ test.describe("Settings sidebar scroll position", () => {
     await expectSettingsSidebarScrollOffset(page, 0);
   });
 
-  test("updates appearance without losing the detail scroll or form edits", async ({ page }) => {
+  test("updates typography and normalizes font sizes in one Appearance visit", async ({ page }) => {
     await gotoAppShell(page);
     await openSettings(page);
     await openSettingsSection(page, "appearance");
-    const { offset, keywordColor } = await revealSettingsSyntaxTheme(page);
-    await changeSettingsSyntaxTheme(page, "Dracula");
-    await expectSettingsDetailScrollOffset(page, offset);
-    await expectSettingsSyntaxColorChanged(page, keywordColor);
-    await changeSettingsTypography(page);
-  });
 
-  test("shows normalized font sizes after committing out-of-range and empty values", async ({
-    page,
-  }) => {
-    await gotoAppShell(page);
-    await openSettings(page);
-    await openSettingsSection(page, "appearance");
-    await normalizeSettingsFontSizes(page);
+    await test.step("change the syntax theme without losing the detail scroll", async () => {
+      const { offset, keywordColor } = await revealSettingsSyntaxTheme(page);
+      await changeSettingsSyntaxTheme(page, "Dracula");
+      await expectSettingsDetailScrollOffset(page, offset);
+      await expectSettingsSyntaxColorChanged(page, keywordColor);
+    });
+
+    await test.step("apply valid font edits to Settings and the preview", async () => {
+      await changeSettingsTypography(page);
+    });
+
+    await test.step("normalize out-of-range and empty font sizes on commit", async () => {
+      await normalizeSettingsFontSizes(page);
+    });
   });
 
   test("keeps the sidebar context through interface font changes", async ({ page }) => {
@@ -327,44 +347,209 @@ test.describe("Settings sidebar navigation", () => {
     await verifyLegacyHostSettingsRedirect(page);
   });
 
-  test("direct connection advanced URI round-trips SSL and password into the form", async ({
-    page,
-  }) => {
+  test("direct connection converts between Form and URI modes", async ({ page }) => {
     await gotoAppShell(page);
     await openSettings(page);
     await openAddHostFlow(page);
     await expectAddHostMethodOptions(page);
     await selectHostConnectionType(page, "direct");
+    await expectDirectConnectionMode(page, "Form");
 
-    await fillDirectHostAddress(page, "example.paseo.test", "7443");
-    await expectDirectHostSslDisabled(page);
-    await toggleDirectHostSsl(page);
-    await expectDirectHostSslEnabled(page);
-    await toggleHostAdvanced(page);
-    await expectDirectHostUriValue(page, "tcp://example.paseo.test:7443?ssl=true");
-    await toggleHostAdvanced(page);
-    await toggleDirectHostSsl(page);
-    await expectDirectHostSslDisabled(page);
-
-    await toggleHostAdvanced(page);
-    await fillDirectHostUri(page, "tcp://example.paseo.test:7443?ssl=true&password=shared-secret");
-    await toggleHostAdvanced(page);
-
-    await expectDirectHostFormValues(page, {
-      host: "example.paseo.test",
-      port: "7443",
-      password: "shared-secret",
+    await test.step("Form fields become a URI", async () => {
+      await fillDirectHostAddress(page, "example.paseo.test", "7443");
+      await toggleDirectHostSsl(page);
+      await selectDirectConnectionMode(page, "URI");
+      await expectDirectHostUriValue(page, "tcp://example.paseo.test:7443?ssl=true");
     });
-    await expectDirectHostSslEnabled(page);
-    await expectDirectHostUriHidden(page);
 
-    await toggleHostAdvanced(page);
-    await expectDirectHostUriValue(
-      page,
-      "tcp://example.paseo.test:7443?ssl=true&password=shared-secret",
-    );
-    await toggleHostAdvanced(page);
-    await expectDirectHostUriHidden(page);
+    await test.step("a URI becomes Form fields", async () => {
+      await fillDirectHostUri(
+        page,
+        "tcp://example.paseo.test:7443?ssl=true&password=shared-secret",
+      );
+      await selectDirectConnectionMode(page, "Form");
+      await expectDirectHostFormValues(page, {
+        host: "example.paseo.test",
+        port: "7443",
+        password: "shared-secret",
+      });
+      await expectDirectHostSslEnabled(page);
+      await expectDirectHostUriHidden(page);
+    });
+
+    await test.step("a pairing link pasted into Host stays a URI", async () => {
+      const link = "relay://relay.paseo.test:443/srv_e2e_pairing?key=daemon-key&ssl=true";
+      await pasteIntoDirectHost(page, link);
+      await expectDirectConnectionMode(page, "URI");
+      await expectDirectHostUriValue(page, link);
+      await expectDirectFormModeDisabled(page);
+    });
+  });
+
+  test("direct connection form smart-fills on paste without disrupting manual typing", async ({
+    page,
+  }) => {
+    await gotoAppShell(page);
+    await openSettings(page);
+    await openAddHostFlow(page);
+    await selectHostConnectionType(page, "direct");
+    await expectDirectConnectionMode(page, "Form");
+
+    await test.step("pasting localhost:port splits Host and Port", async () => {
+      await pasteClipboardIntoDirectField(page, "Host", "localhost:6768");
+      await expectDirectHostFormValues(page, { host: "localhost", port: "6768", password: "" });
+      await expectDirectHostSslDisabled(page);
+    });
+
+    await test.step("pasting an https URI populates Host, Port, and Use SSL", async () => {
+      await pasteClipboardIntoDirectField(page, "Host", "https://myhost.ts.net:7443/");
+      await expectDirectHostFormValues(page, { host: "myhost.ts.net", port: "7443", password: "" });
+      await expectDirectHostSslEnabled(page);
+    });
+
+    await test.step("pasting a full Paseo URI populates Host, Port, Use SSL, and Password", async () => {
+      await pasteClipboardIntoDirectField(
+        page,
+        "Host",
+        "tcp://100.91.42.18:6769?ssl=false&password=my%20secret",
+      );
+      await expectDirectHostFormValues(page, {
+        host: "100.91.42.18",
+        port: "6769",
+        password: "my secret",
+      });
+      await expectDirectHostSslDisabled(page);
+    });
+
+    await test.step("pasting https without a port defaults Port to 443", async () => {
+      await pasteClipboardIntoDirectField(page, "Host", "https://tunnel.example.test");
+      await expectDirectHostFormValues(page, {
+        host: "tunnel.example.test",
+        port: "443",
+        password: "my secret",
+      });
+      await expectDirectHostSslEnabled(page);
+    });
+
+    await test.step("typing bare IPv6 and pasting into the middle of Host stay literal", async () => {
+      await typeDirectHostCharacters(page, "2001:1234::1");
+      await expectDirectHostFormValues(page, {
+        host: "2001:1234::1",
+        port: "443",
+        password: "my secret",
+      });
+
+      await pasteIntoMiddleOfDirectHost(page, "example.com", 2, "sub:9000");
+      await expectDirectHostFormValues(page, {
+        host: "exsub:9000ample.com",
+        port: "443",
+        password: "my secret",
+      });
+    });
+
+    await test.step("pasting a tcp URI without password clears a previous host password", async () => {
+      await pasteClipboardIntoDirectField(page, "Host", "tcp://second.example.test:7443");
+      await expectDirectHostFormValues(page, {
+        host: "second.example.test",
+        port: "7443",
+        password: "",
+      });
+      await expectDirectHostSslDisabled(page);
+    });
+
+    await test.step("clicking Use SSL after typing an https URL keeps SSL enabled", async () => {
+      await expectDirectHostSslDisabled(page);
+      await typeDirectHostCharacters(page, "https://typed.example.test:7443");
+      await toggleDirectHostSsl(page);
+      await expectDirectHostFormValues(page, {
+        host: "typed.example.test",
+        port: "7443",
+        password: "",
+      });
+      await expectDirectHostSslEnabled(page);
+    });
+
+    await test.step("pasting a host:port into Port fills Host and Port", async () => {
+      await pasteClipboardIntoDirectField(page, "Port", "hetzner.tail8a2f.ts.net:6768");
+      await expectDirectHostFormValues(page, {
+        host: "hetzner.tail8a2f.ts.net",
+        port: "6768",
+        password: "",
+      });
+    });
+
+    await test.step("pasting a live daemon address connects cleanly", async () => {
+      await pasteClipboardIntoDirectField(page, "Host", `http://127.0.0.1:${getE2EDaemonPort()}/`);
+      await expectDirectHostFormValues(page, {
+        host: "127.0.0.1",
+        port: String(getE2EDaemonPort()),
+        password: "",
+      });
+      await expectDirectHostSslDisabled(page);
+      await connectDirectHost(page);
+    });
+  });
+
+  test("direct connection connects to a URI with Host blank", async ({ page }) => {
+    await gotoAppShell(page);
+    await openSettings(page);
+    await openAddHostFlow(page);
+    await selectHostConnectionType(page, "direct");
+
+    await selectDirectConnectionMode(page, "URI");
+    await fillDirectHostUri(page, `tcp://127.0.0.1:${getE2EDaemonPort()}`);
+
+    await connectDirectHost(page);
+  });
+
+  test("direct connection connects to an edited URI instead of the form", async ({ page }) => {
+    await gotoAppShell(page);
+    await openSettings(page);
+    await openAddHostFlow(page);
+    await selectHostConnectionType(page, "direct");
+
+    await fillDirectHostAddress(page, "127.0.0.1", "9");
+    await selectDirectConnectionMode(page, "URI");
+    await expectDirectHostUriValue(page, "tcp://127.0.0.1:9");
+    await fillDirectHostUri(page, `tcp://127.0.0.1:${getE2EDaemonPort()}`);
+
+    await connectDirectHost(page);
+  });
+
+  test("direct connection sends the password in a URI and asks again when it is wrong", async ({
+    page,
+  }) => {
+    const password = "e2e uri password";
+    const daemon = await startIsolatedHostDaemon("srv_e2e_uri_password_host", {
+      environment: { ...process.env, PASEO_PASSWORD: password },
+    });
+    try {
+      await gotoAppShell(page);
+      await openSettings(page);
+
+      await test.step("a URI with the password connects with one tap", async () => {
+        await openAddHostFlow(page);
+        await selectHostConnectionType(page, "direct");
+        await selectDirectConnectionMode(page, "URI");
+        await fillDirectHostUri(
+          page,
+          `tcp://127.0.0.1:${daemon.port}?password=${encodeURIComponent(password)}`,
+        );
+        await connectDirectHost(page);
+      });
+
+      await test.step("a wrong password asks for the host's password inline", async () => {
+        await openAddHostFlow(page);
+        await selectHostConnectionType(page, "direct");
+        await selectDirectConnectionMode(page, "URI");
+        await fillDirectHostUri(page, `tcp://127.0.0.1:${daemon.port}?password=wrong`);
+        await connectDirectHostExpectingPassword(page, `127.0.0.1:${daemon.port}`);
+        await fillDirectHostPromptPassword(page, password);
+        await connectDirectHost(page);
+      });
+    } finally {
+      await daemon.close();
+    }
   });
 
   test("Escape lets settings dropdowns and modals close before leaving settings", async ({
@@ -411,6 +596,10 @@ test.describe("Settings — compact master-detail", () => {
     await openWorkspace(page, workspace);
     await openCompactSidebar(page);
     await expectCompactSidebarOpen(page);
+    const workspaceRow = page.getByTestId(
+      `sidebar-workspace-row-${getServerId()}:${workspace.workspaceId}`,
+    );
+    await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
     const expectContextPreserved = await captureCompactSidebarContext(page);
     const openingFrames = await captureCompactSidebarReturn(page, () =>
       openSettingsFromCompactSidebar(page),
@@ -423,7 +612,9 @@ test.describe("Settings — compact master-detail", () => {
     expect(openingFrames.every((frame) => frame.sidebarVisible || frame.settingsVisible)).toBe(
       true,
     );
+    await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
     await openSettingsSection(page, "appearance");
+    await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
     await goBackInSettings(page);
     const frames = await captureCompactSidebarReturn(page, () => closeCompactSettings(page));
     await writeFile(
@@ -441,9 +632,11 @@ test.describe("Settings — compact master-detail", () => {
     expect(
       workspaceFrames.every((frame) => Math.abs((frame.closeX ?? Infinity) - firstX!) < 1),
     ).toBe(true);
-    await expectCompactSidebarOpen(page);
+    await expectCompactSidebarListOnScreen(page);
+    await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
     await expectContextPreserved();
     await openSettingsFromCompactSidebar(page);
+    await expect(page.getByTestId("sidebar-close")).toBeHidden();
     const backFrames = await captureCompactSidebarReturn(page, async () => {
       await page.goBack();
     });
@@ -460,7 +653,61 @@ test.describe("Settings — compact master-detail", () => {
     );
     expect(backWorkspaceFrames.length).toBeGreaterThan(0);
     expect(backWorkspaceFrames.every((frame) => frame.sidebarVisible)).toBe(true);
+    await expectCompactSidebarListOnScreen(page);
+    await closeCompactSidebar(page);
+  });
+
+  test("explicit navigation to the originating workspace from compact Settings does not reopen the sidebar", async ({
+    page,
+    withWorkspace,
+  }) => {
+    const workspace = await withWorkspace({ prefix: "settings-explicit-return-" });
+    await openWorkspace(page, workspace);
+    await openCompactSidebar(page);
     await expectCompactSidebarOpen(page);
+    await openSettingsFromCompactSidebar(page);
+
+    await openCommandCenterWithShortcut(page);
+    const panel = page.getByTestId("command-center-panel");
+    await selectCommandCenterTab(panel, "Workspaces");
+    await panel
+      .getByTestId(`command-center-workspace-${getServerId()}:${workspace.workspaceId}`)
+      .click();
+
+    await expectAppRoute(page, buildHostWorkspaceRoute(getServerId(), workspace.workspaceId));
+    await expect(
+      page.getByRole("button", { name: "Open menu", exact: true }).first(),
+    ).toBeInViewport();
+    await expect(
+      page.getByRole("button", { name: "Close sidebar", exact: true }),
+    ).not.toBeInViewport();
+  });
+
+  test("status-grouped compact sidebar keeps the originating workspace selected through Settings", async ({
+    page,
+    withWorkspace,
+  }) => {
+    const workspace = await withWorkspace({ prefix: "settings-status-selection-" });
+    await openWorkspace(page, workspace);
+    await openCompactSidebar(page);
+    await expectCompactSidebarOpen(page);
+    await selectSidebarStatusGrouping(page);
+
+    const workspaceRow = page.getByTestId(
+      `sidebar-workspace-row-${getServerId()}:${workspace.workspaceId}`,
+    );
+    await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
+
+    await openSettingsFromCompactSidebar(page);
+    await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
+
+    await openSettingsSection(page, "appearance");
+    await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
+
+    await goBackInSettings(page);
+    await closeCompactSettings(page);
+    await expectCompactSidebarOpen(page);
+    await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
     await closeCompactSidebar(page);
   });
 
@@ -561,7 +808,7 @@ test.describe("Settings — compact master-detail", () => {
 
     await openWorkspace(page, workspace);
     await page.getByRole("button", { name: "Open menu", exact: true }).click();
-    await page.getByTestId("sidebar-hosts-trigger").click();
+    await chooseFromPhoneMore(page, "Hosts");
     await sidebarHostRowButton(page).click();
 
     await expectAppRoute(page, buildSettingsHostSectionRoute(getServerId(), "daemon"));
@@ -572,6 +819,18 @@ test.describe("Settings — compact master-detail", () => {
 
     await goBackInSettings(page);
     await expectAppRoute(page, workspaceRoute);
+
+    await test.step("the picker's cog opens Hosts and backs through the same way", async () => {
+      await chooseFromPhoneMore(page, "Hosts");
+      await manageHostsButton(page).click();
+      await expectHostsSettingsOpen(page);
+
+      await goBackInSettings(page);
+      await expectCompactSettingsList(page);
+
+      await goBackInSettings(page);
+      await expectAppRoute(page, workspaceRoute);
+    });
   });
 
   test("switching the host picker on the settings list scopes host rows without navigating", async ({
@@ -627,15 +886,15 @@ test.describe("Settings — compact master-detail", () => {
 
 async function measureDockedNavigation(page: import("@playwright/test").Page, width: number) {
   await page.setViewportSize({ width, height: 951 });
-  const history = page.getByRole("button", { name: /^History/ }).filter({ visible: true });
+  const schedules = page.getByRole("button", { name: /^Schedules/ }).filter({ visible: true });
   const settings = page
     .getByRole("button", { name: "Settings", exact: true })
     .filter({ visible: true });
-  await expect(history).toBeVisible();
+  await expect(schedules).toBeVisible();
   await expect(settings).toBeVisible();
   return {
     width,
-    history: await history.evaluate((el) => el.getBoundingClientRect().height),
+    schedules: await schedules.evaluate((el) => el.getBoundingClientRect().height),
     settings: await settings.evaluate((el) => el.getBoundingClientRect().height),
   };
 }
@@ -658,8 +917,8 @@ async function expectConsistentDockedNavigation(page: import("@playwright/test")
   for (const width of [600, 669, 719, 720]) {
     const narrow = await measureDockedNavigation(page, width);
     expect
-      .soft(narrow.history, `History keeps its wide-layout density at ${width}`)
-      .toBeCloseTo(wide.history, 0);
+      .soft(narrow.schedules, `Schedules keeps its wide-layout density at ${width}`)
+      .toBeCloseTo(wide.schedules, 0);
     expect
       .soft(narrow.settings, `Settings keeps its wide-layout density at ${width}`)
       .toBeCloseTo(wide.settings, 0);
@@ -696,4 +955,17 @@ test("docked navigation keeps its density and Settings preserves reading width",
   await page.setViewportSize({ width: 599, height: 951 });
   await expectSettingsSidebarHidden(page);
   await expectAppearanceContent(page);
+});
+
+test.describe("Settings — small phone", () => {
+  test.use({ viewport: { width: 360, height: 640 } });
+
+  test("direct connection shows the whole form above Cancel and Connect", async ({ page }) => {
+    await gotoAppShell(page);
+    await openCompactSidebar(page);
+    await openSettingsFromCompactSidebar(page);
+    await openAddHostFlow(page);
+    await selectHostConnectionType(page, "direct");
+    await expectDirectFormFullyVisible(page);
+  });
 });

@@ -14,6 +14,7 @@ import {
 import { ModelProviderGlyph, useSelectedModelLabels } from "@/components/model-browser";
 import { DesktopModelPicker, type ModelPickerActions } from "@/components/model-browser-panes";
 import {
+  getSheetSearchFooterStyle,
   MobileModelPageView,
   SheetSearchDock,
   useMobileModelPage,
@@ -27,7 +28,11 @@ import {
   type ToolbarGlyph,
 } from "@/components/ui/control-geometry";
 
-import { useKeyboardToggle, type KeyboardToggleAction } from "@/hooks/use-keyboard-toggle";
+import {
+  KeyboardToggleClose,
+  useKeyboardToggle,
+  type KeyboardToggleAction,
+} from "@/hooks/use-keyboard-toggle";
 
 const DEFAULT_TRIGGER_DECORATION = { showCaret: true, tooltip: undefined };
 const SHEET_SNAP_POINTS = ["80%", "90%"];
@@ -173,6 +178,7 @@ function DesktopCombinedModelSelector({
         onEditProfile={onEditProfile ? actions.handleEditProfile : undefined}
         onRetryProvider={onRetryProvider}
         isRetryingProvider={isRetryingProvider}
+        toggleActionId={toggleAction?.id}
       />
     </>
   );
@@ -313,10 +319,12 @@ function CompactCombinedModelSelector({
         snapPoints={SHEET_SNAP_POINTS}
         scrollable={false}
         footer={footer}
+        footerContainerStyle={getSheetSearchFooterStyle()}
         keyboard={keyboard}
         contentStyle={styles.sheetBody}
         testID="model-selector-sheet"
       >
+        <KeyboardToggleClose actionId={toggleAction?.id} onClose={handleClose} />
         <MobileModelPageView
           page={page}
           selectedProvider={selectedProvider}

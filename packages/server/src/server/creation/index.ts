@@ -10,6 +10,7 @@ import {
   type WorkspaceDescriptorPayload,
 } from "@getpaseo/protocol/messages";
 import { writeFileAtomic } from "../atomic-file.js";
+import { toWireError } from "../wire-error.js";
 import { generateWorkspaceId } from "../workspace-registry-model.js";
 
 type Observer = (snapshot: CreationSnapshot) => void;
@@ -197,10 +198,7 @@ export class CreationService {
       const stage = record.inFlight ?? "agent";
       const resourceId =
         stage === "workspace" ? record.snapshot.workspaceId : record.snapshot.agentId;
-      const code =
-        error instanceof Error && "code" in error && typeof error.code === "string"
-          ? error.code
-          : undefined;
+      const { code, message } = toWireError(error);
       const rejectedBeforeProvision = code === "directory_not_found" || code === "source_required";
       const unknown =
         stage === "prompt" ||
@@ -211,7 +209,7 @@ export class CreationService {
       if (!unknown) record.inFlight = null;
       await this.publish(identity, record, {
         phase: "failed",
-        error: error instanceof Error ? error.message : String(error),
+        error: message,
         errorCode: code,
         failedStage: stage,
         outcomeUnknown: unknown,

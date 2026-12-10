@@ -53,9 +53,6 @@ export interface CreatePaseoWorktreeResult {
 
 export type CreatePaseoWorktreeFn = (
   input: CreatePaseoWorktreeInput,
-  options?: {
-    resolveDefaultBranch?: (repoRoot: string) => Promise<string>;
-  },
 ) => Promise<CreatePaseoWorktreeResult>;
 
 export interface AttemptFirstAgentBranchAutoNameResult {
@@ -94,6 +91,7 @@ async function createPaseoWorktreeWithPriority(
           path: createdWorktree.worktree.worktreePath,
           branch: createdWorktree.worktree.branchName,
           sourceCheckout: workspaceCwdPlan.sourceCheckout,
+          untrusted: Boolean(createdWorktree.untrustedSource),
         },
       });
     }
