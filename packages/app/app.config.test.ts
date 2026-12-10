@@ -279,8 +279,7 @@ describe("app icons", () => {
   it("copies the iOS Icon Composer bundle during prebuild", async () => {
     const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } =
       await import("node:fs");
-    const { tmpdir } = await import("node:os");
-    const { join, resolve } = await import("node:path");
+    const { resolve } = await import("node:path");
     const prevCwd = process.cwd();
     const root = mkdtempSync(join(tmpdir(), "paseo-ios-icons-"));
     try {
@@ -318,8 +317,7 @@ describe("app icons", () => {
   it("generates Android adaptive foreground, monochrome, and background icon resources during prebuild", async () => {
     const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } =
       await import("node:fs");
-    const { tmpdir } = await import("node:os");
-    const { join, resolve } = await import("node:path");
+    const { resolve } = await import("node:path");
     const prevCwd = process.cwd();
     const root = mkdtempSync(join(tmpdir(), "paseo-android-icons-"));
     try {
