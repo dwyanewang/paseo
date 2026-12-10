@@ -2,6 +2,7 @@ import { isAbsolute } from "node:path";
 import {
   executableExists,
   findExecutable,
+  findInstalledExecutable,
 } from "../../executable-resolution/executable-resolution.js";
 import {
   createExternalProcessEnv,
@@ -49,6 +50,25 @@ export interface ResolvedProviderLaunch {
 export interface ProviderLaunchAvailability {
   available: boolean;
   resolvedPath: string | null;
+}
+
+export class DefaultProviderExecutableNotFoundError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DefaultProviderExecutableNotFoundError";
+  }
+}
+
+export async function defaultProviderExecutableError(
+  command: string,
+  notFoundMessage: string,
+  findAdditionalInstalledExecutable?: () => Promise<string | null>,
+): Promise<Error> {
+  const installedPath =
+    (await findInstalledExecutable(command)) ?? (await findAdditionalInstalledExecutable?.());
+  return installedPath
+    ? new Error(`Command '${command}' was found but could not start`)
+    : new DefaultProviderExecutableNotFoundError(notFoundMessage);
 }
 
 export interface ProviderLaunchDefault {
@@ -350,6 +370,33 @@ export function sanitizeProviderEnvOverlay(
     applyLoopbackNoProxy(envOverlay, {}, platform);
   }
   return createExternalProcessEnv({}, envOverlay);
+}
+
+export function buildProviderUsageLaunch(
+  defaultBinary: string,
+  runtimeSettings: ProviderRuntimeSettings | undefined,
+  env: Record<string, string>,
+): import("@getpaseo/plugin/server/provider").ProviderLaunch {
+  const commandConfig = runtimeSettings?.command;
+  if (commandConfig?.mode === "replace") {
+    return {
+      command: commandConfig.argv[0],
+      args: commandConfig.argv.slice(1),
+      env,
+    };
+  }
+  if (commandConfig?.mode === "append") {
+    return {
+      command: defaultBinary,
+      args: [...(commandConfig.args ?? [])],
+      env,
+    };
+  }
+  return {
+    command: defaultBinary,
+    args: [],
+    env,
+  };
 }
 
 export async function isProviderCommandAvailable(

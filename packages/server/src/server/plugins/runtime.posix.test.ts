@@ -1,5 +1,5 @@
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { fork } from "node:child_process";
+import { fork, type ForkOptions } from "node:child_process";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { PassThrough } from "node:stream";
@@ -10,7 +10,7 @@ import type { ProviderEvent, ProviderRegistration } from "@getpaseo/plugin/serve
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { AgentStreamEvent } from "../agent/agent-sdk-types.js";
 import { PluginAgentClientRegistry } from "../agent/plugin-provider.js";
-import { PluginRuntime } from "./runtime.js";
+import { PluginRuntime, spawnPluginChild } from "./runtime.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
 import type { PluginSessionSocket } from "./session-socket.js";
 
@@ -122,6 +122,7 @@ function createTestRuntime(
   return new PluginRuntime(logger, version, {
     ...dependencies,
     sessionHost: dependencies.sessionHost ?? {
+      sendPluginNotification: () => ({ status: "delivered" }),
       async attachPluginSocket(_pluginId, socket) {
         const closed = new Promise<void>((resolve) => socket.once("close", resolve));
         socket.on("message", (data) => {
@@ -175,6 +176,7 @@ function createTrackedSessionHost() {
       });
     },
     host: {
+      sendPluginNotification: () => ({ status: "delivered" as const }),
       async attachPluginSocket(_pluginId: string, socket: PluginSessionSocket) {
         const closed = new Promise<void>((resolve) => socket.once("close", resolve));
         active.add(socket);
@@ -822,6 +824,92 @@ export default function contribute(server: any) { server.registerProvider(provid
       expect.objectContaining({ type: "session.runtime_failed", sessionId: "root-malicious" }),
     );
     expect(runtime.catalog()).toHaveLength(1);
+    await runtime.stopAll();
+  });
+
+  it("drops events of a kind this daemon does not know and keeps the connection", async () => {
+    const directory = await createPlugin(
+      "newer-provider",
+      `import type { ProviderEvent, ProviderRegistration } from "@getpaseo/plugin/server/provider";
+const provider: ProviderRegistration = {
+  id: "newer",
+  label: "Newer",
+  async connect(request) {
+    const listeners = new Set<(event: ProviderEvent) => void>();
+    const emit = (event: unknown) => {
+      for (const listener of listeners) listener(event as ProviderEvent);
+    };
+    return {
+      version: request.versions[0] ?? 1,
+      capabilities: ["prompt.message"],
+      async send(input) {
+        if (input.type === "session.open") {
+          emit({ type: "session.opened", requestId: input.requestId, sessionId: input.sessionId, capabilities: ["prompt.message"], restoration: "core", cwd: input.config.cwd });
+          emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
+          return;
+        }
+        if (input.type !== "session.prompt") return;
+        emit({ type: "session.hologram", sessionId: input.sessionId, frames: 3 });
+        emit({
+          type: "timeline.item",
+          sessionId: input.sessionId,
+          item: { type: "hologram", id: "item-1", frames: 3 },
+        });
+        emit({
+          type: "session.commands",
+          sessionId: input.sessionId,
+          commands: [
+            { name: "review", description: "Review", kind: "skill" },
+            { name: "deploy", description: "Deploy", kind: "workflow" },
+          ],
+        });
+      },
+      onEvent(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+      async close() {},
+    };
+  },
+};
+export default function contribute(server: any) { server.registerProvider(provider); return () => undefined; }`,
+    );
+    const runtime = createTestRuntime();
+    await runtime.startPlugin("newer-provider", directory);
+    const connection = await runtime.connectProvider("newer-provider", "newer", {
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send({
+      type: "session.open",
+      requestId: "open-1",
+      sessionId: "session-1",
+      config: { cwd: "/repo", env: {}, mcpServers: {}, settings: {}, persist: true },
+      history: "skip",
+    });
+
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "session-1",
+      prompt: {
+        clientMessageId: "message-1",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "hello" }] },
+      },
+    });
+
+    // Events arrive in order, so the unknown ones before this would already be here.
+    await expect.poll(() => events.at(-1)?.type).toBe("session.commands");
+    expect(events.map((event) => event.type)).toEqual([
+      "session.opened",
+      "session.ready",
+      "session.commands",
+    ]);
+    expect(events.at(-1)).toEqual({
+      type: "session.commands",
+      sessionId: "session-1",
+      commands: [{ name: "review", description: "Review", kind: "skill" }],
+    });
+    await connection.close();
     await runtime.stopAll();
   });
 
@@ -1632,6 +1720,33 @@ export default function contribute(server: { registerProvider(provider: Provider
     await runtime.stopAll();
   });
 
+  it("forks the plugin subprocess with windowsHide enabled", async () => {
+    const directory = await createPlugin(
+      "windows-hide-probe",
+      `export default function contribute() { return () => undefined; }`,
+    );
+    const observedOptions: Array<ForkOptions | undefined> = [];
+    const runtime = createTestRuntime({
+      spawnChild: () =>
+        spawnPluginChild((modulePath, args, options) => {
+          observedOptions.push(options);
+          return fork(modulePath, args, options);
+        }),
+    });
+
+    try {
+      await runtime.startPlugin("windows-hide-probe", directory);
+      expect(observedOptions).toEqual([
+        expect.objectContaining({
+          stdio: ["ignore", "pipe", "pipe", "ipc"],
+          windowsHide: true,
+        }),
+      ]);
+    } finally {
+      await runtime.stopAll();
+    }
+  });
+
   it("loads separate entries, exposes the client bundle, and invokes the server RPC", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-"));
     temporaryDirectories.push(directory);
@@ -2153,6 +2268,7 @@ export default function contribute(plugin: any) {
     const runtime = createTestRuntime({
       spawnChild: () => child,
       sessionHost: {
+        ...sessions.host,
         async attachPluginSocket(pluginId, socket) {
           const attachment = await sessions.host.attachPluginSocket(pluginId, socket);
           attachments += 1;
@@ -2231,6 +2347,8 @@ const examples = (await readdir(examplesDirectory, { withFileTypes: true }))
 const exampleDaemonVersions: Record<string, string> = {
   "sidebar-views": "0.16.0",
   notifications: "0.18.0-beta.1",
+  "tunnel-provider": "0.18.0-beta.1",
+  "workspace-layout": "0.19.0",
 };
 
 it.each(examples)("builds and loads the %s plugin example", async (example) => {
