@@ -3,7 +3,12 @@ import {
   invalidateDraftAgentCommandsForCwd,
   invalidateDraftAgentCommandsForServer,
 } from "@/agent-commands/cache";
+import { normalizeWorkspacePath } from "@/utils/workspace-identity";
 import { prPanePipelineQueryKind, prPaneTimelineQueryKind } from "./pull-request-panel/query-keys";
+
+function canonicalCheckoutCwd(cwd: string): string {
+  return normalizeWorkspacePath(cwd) ?? cwd;
+}
 
 interface CheckoutQueryIdentity {
   serverId: string;
@@ -22,7 +27,7 @@ type CheckoutQueryKey = readonly unknown[];
 export const COMMIT_FILE_DIFF_STALE_TIME = 5 * 60_000;
 
 export function checkoutStatusQueryKey(serverId: string, cwd: string) {
-  return ["checkoutStatus", serverId, cwd] as const;
+  return ["checkoutStatus", serverId, canonicalCheckoutCwd(cwd)] as const;
 }
 
 export function checkoutDiffQueryKey(
@@ -32,15 +37,22 @@ export function checkoutDiffQueryKey(
   baseRef?: string,
   ignoreWhitespace?: boolean,
 ) {
-  return ["checkoutDiff", serverId, cwd, mode, baseRef ?? "", ignoreWhitespace === true] as const;
+  return [
+    "checkoutDiff",
+    serverId,
+    canonicalCheckoutCwd(cwd),
+    mode,
+    baseRef ?? "",
+    ignoreWhitespace === true,
+  ] as const;
 }
 
 export function checkoutPrStatusQueryKey(serverId: string, cwd: string) {
-  return ["checkoutPrStatus", serverId, cwd] as const;
+  return ["checkoutPrStatus", serverId, canonicalCheckoutCwd(cwd)] as const;
 }
 
 export function checkoutCommitsQueryKey(serverId: string, cwd: string) {
-  return ["checkoutCommits", serverId, cwd] as const;
+  return ["checkoutCommits", serverId, canonicalCheckoutCwd(cwd)] as const;
 }
 
 export function checkoutCommitFileDiffQueryKey(
@@ -49,7 +61,7 @@ export function checkoutCommitFileDiffQueryKey(
   sha: string,
   path: string,
 ) {
-  return ["checkoutCommitFileDiff", serverId, cwd, sha, path] as const;
+  return ["checkoutCommitFileDiff", serverId, canonicalCheckoutCwd(cwd), sha, path] as const;
 }
 
 export async function invalidateCheckoutGitQueriesForClient(
@@ -128,13 +140,14 @@ function checkoutQueryPredicate(
   queryKind: CheckoutQueryKey[0],
   scope: CheckoutQueryScope,
 ): (query: Query) => boolean {
+  const scopeCwd = scope.cwd === undefined ? undefined : canonicalCheckoutCwd(scope.cwd);
   return (query) => {
     const key = query.queryKey;
     return (
       isCheckoutQueryKey(key) &&
       key[0] === queryKind &&
       key[1] === scope.serverId &&
-      (scope.cwd === undefined || key[2] === scope.cwd)
+      (scopeCwd === undefined || canonicalCheckoutCwd(key[2] as string) === scopeCwd)
     );
   };
 }

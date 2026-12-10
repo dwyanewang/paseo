@@ -1,9 +1,9 @@
 import { useAddHost } from "@/hosts/add-host";
 import type { CreateWorkspaceRequestOptions } from "@getpaseo/client/internal/daemon-client";
 import type { AgentSnapshotPayload, CreationSnapshot } from "@getpaseo/protocol/messages";
-import { encodeImages } from "@/utils/encode-images";
+import { prepareImageAttachmentsForSend } from "@/attachments/service";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useIsFocused } from "expo-router/react-navigation";
 import { useTranslation } from "react-i18next";
@@ -36,6 +36,7 @@ import { resolveTerminalProfiles } from "@getpaseo/protocol/terminal-profiles";
 import type { TerminalProfile } from "@getpaseo/protocol/messages";
 import { resolveLaunchTarget, type LaunchTarget } from "@/new-workspace-launch/target";
 import { useTerminalComposerState } from "@/new-workspace-launch/composer-state";
+import { getActiveTerminalDefaultColors } from "@/utils/terminal-default-colors";
 import { runCreateTerminalWorkspace } from "./new-workspace-terminal";
 import {
   useHostRuntimeClient,
@@ -59,8 +60,7 @@ import {
   useWorkspaceDraftSubmissionStore,
   type PendingWorkspaceDraftSetup,
 } from "@/stores/workspace-draft-submission-store";
-import { useKeyboardActionHandler } from "@/hooks/use-keyboard-action-handler";
-import type { KeyboardActionId } from "@/keyboard/keyboard-action-dispatcher";
+import { useActionHandler, useActionScope } from "@/actions";
 import { useFormPreferences } from "@/hooks/use-form-preferences";
 import type { CreateAgentInitialValues } from "@/hooks/use-agent-form-state";
 import { toErrorMessage } from "@/utils/error-messages";
@@ -199,12 +199,9 @@ interface NewWorkspaceScreenProps {
 const NO_TERMINAL_ATTACHMENTS: UserComposerAttachment[] = [];
 function noopChangeAttachments() {}
 function noopClearDraft() {}
+const getTerminalDraftRevision = () => 0;
 
-// Stable reference so the keyboard-action handler doesn't re-register each render.
-const PROJECT_PICK_ACTIONS: readonly KeyboardActionId[] = [
-  "workspace.project.pick",
-  "workspace.new",
-];
+const PROJECT_PICK_ACTIONS = ["paseo/workspace.project.pick", "paseo/workspace.new"] as const;
 
 interface WorkspaceIsolationState {
   isolation: "local" | "worktree";
@@ -327,6 +324,7 @@ interface WorkspaceDraftSubmissionConfig {
   model: string | null;
   thinkingOptionId: string | null;
   providerOptions: Record<string, unknown> | undefined;
+  systemPrompt: string | null;
   target: WorkspaceTabTarget;
 }
 
@@ -449,6 +447,9 @@ function buildWorkspaceDraftSetupFromComposer(input: {
     model: input.composerState.effectiveModelId || null,
     thinkingOptionId: input.composerState.effectiveThinkingOptionId || null,
     providerOptions: input.composerState.providerOptions ?? {},
+    ...(input.composerState.selectedSystemPrompt
+      ? { systemPrompt: input.composerState.selectedSystemPrompt }
+      : {}),
   };
 }
 
@@ -481,6 +482,7 @@ function buildComposerInitialValues(input: {
       modeId: input.initialSetup.modeId,
       model: input.initialSetup.model,
       thinkingOptionId: input.initialSetup.thinkingOptionId,
+      systemPrompt: input.initialSetup.systemPrompt,
     };
   }
   return undefined;
@@ -518,7 +520,17 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
   const wirePayload = splitComposerAttachmentsForSubmit(attachments, {
     format: attachmentSubmitFormat,
   });
-  const images = await encodeImages(wirePayload.images);
+  const imagePayload =
+    wirePayload.images.length > 0
+      ? await prepareImageAttachmentsForSend({
+          client: input.resolveClient(),
+          images: wirePayload.images,
+        })
+      : {};
+  const mergedAttachments = [
+    ...(wirePayload.attachments ?? []),
+    ...(imagePayload.attachments ?? []),
+  ];
   let navigated = false;
   const delivery: { outcome: SubmitOutcome } = { outcome: "background" };
   const initialAgent: NonNullable<CreateWorkspaceRequestOptions["agent"]> = {
@@ -529,12 +541,15 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
       model: composerState.effectiveModelId || undefined,
       thinkingOptionId: composerState.effectiveThinkingOptionId || undefined,
       providerOptions: composerState.providerOptions,
+      ...(composerState.selectedSystemPrompt
+        ? { systemPrompt: composerState.selectedSystemPrompt }
+        : {}),
     },
     ...(Object.keys(composerState.metadata).length > 0 ? { metadata: composerState.metadata } : {}),
     initialPrompt: text,
     clientMessageId: `${input.draftId}:initial-message`,
-    images: images?.length ? images : undefined,
-    attachments: wirePayload.attachments?.length ? wirePayload.attachments : undefined,
+    ...(imagePayload.images ? { images: imagePayload.images } : {}),
+    attachments: mergedAttachments.length > 0 ? mergedAttachments : undefined,
   };
   const execute = async (): Promise<AgentSnapshotPayload> => {
     const { agent } = await ensureWorkspace({
@@ -640,6 +655,7 @@ function resolveWorkspaceDraftSubmissionConfig(input: {
       model: initialSetup.model,
       thinkingOptionId: initialSetup.thinkingOptionId,
       providerOptions: initialSetup.providerOptions,
+      systemPrompt: initialSetup.systemPrompt ?? null,
       target: { kind: "draft", draftId, setup: initialSetup },
     };
   }
@@ -650,6 +666,7 @@ function resolveWorkspaceDraftSubmissionConfig(input: {
     model: composerState.effectiveModelId || null,
     thinkingOptionId: composerState.effectiveThinkingOptionId || null,
     providerOptions: composerState.providerOptions,
+    systemPrompt: composerState.selectedSystemPrompt || null,
     target: { kind: "draft", draftId },
   };
 }
@@ -708,6 +725,7 @@ function submitWorkspaceDraft(input: SubmitDraftInput): SubmitOutcome {
     ...(submission.model ? { model: submission.model } : {}),
     ...(submission.thinkingOptionId ? { thinkingOptionId: submission.thinkingOptionId } : {}),
     ...(submission.providerOptions ? { providerOptions: submission.providerOptions } : {}),
+    ...(submission.systemPrompt ? { systemPrompt: submission.systemPrompt } : {}),
     allowEmptyText: true,
     agentCreation: input.agentCreation,
   });
@@ -980,7 +998,6 @@ export function NewWorkspaceScreen({
   const isDraftHandoffActive = useIsNewWorkspaceDraftHandoffActive({ draftId, selectedServerId });
   const isStillOnCreateScreen = useNewWorkspaceScreenPresence();
   const isScreenFocused = useIsFocused();
-  const projectPickHandlerId = useId();
 
   // Launch target: what the composer submits to (chat agent, or a terminal
   // profile). Mirrors useWorkspaceIsolation's pattern below: the derived
@@ -1027,6 +1044,10 @@ export function NewWorkspaceScreen({
 
   useEffect(() => {
     const trimmed = pickerSearchQuery.trim();
+    if (!trimmed) {
+      setDebouncedPickerSearchQuery("");
+      return;
+    }
     const timer = setTimeout(() => setDebouncedPickerSearchQuery(trimmed), 180);
     return () => clearTimeout(timer);
   }, [pickerSearchQuery]);
@@ -1129,8 +1150,6 @@ export function NewWorkspaceScreen({
   }, [selectedServerId, t]);
 
   const clientReady = isConnected && Boolean(client);
-  const hasSelectedSourceDirectory = selectedSourceDirectory !== null;
-  const pickerQueryEnabled = pickerOpen && clientReady && hasSelectedSourceDirectory;
 
   const { status: checkoutStatus } = useCheckoutStatusQuery({
     serverId: selectedServerId,
@@ -1152,59 +1171,33 @@ export function NewWorkspaceScreen({
     projectDirectory: selectedSourceDirectory,
   });
 
-  const branchSuggestionsQuery = useQuery({
-    queryKey: [
-      "branch-suggestions",
-      selectedServerId,
-      selectedSourceDirectory,
-      debouncedPickerSearchQuery,
-    ],
-    queryFn: async () => {
-      if (!selectedSourceDirectory) {
-        throw new Error("Choose a project");
-      }
-      const connectedClient = withConnectedClient();
-      return connectedClient.getBranchSuggestions({
-        cwd: selectedSourceDirectory,
-        query: debouncedPickerSearchQuery || undefined,
-        limit: 20,
-      });
-    },
-    enabled: pickerQueryEnabled,
-    staleTime: 15_000,
-  });
-
-  const changeRequestContext = useChangeRequestContext({
-    serverId: selectedServerId,
-    cwd: selectedSourceDirectory,
-    pickerOpen: pickerQueryEnabled,
-    selectedItem,
-  });
-
-  const githubPrSearchQuery = useForgeSearchQuery({
+  const {
+    branchDetails,
+    prItems,
+    changeRequestContext,
+    isBranchesLoading,
+    isBranchesFetching,
+    isPrsFetching,
+  } = useRefPickerQueries({
     client,
+    clientReady,
     serverId: selectedServerId,
-    cwd: selectedSourceDirectory ?? "",
-    query: debouncedPickerSearchQuery,
-    kinds: ["change_request"],
+    sourceDirectory: selectedSourceDirectory,
+    pickerOpen,
+    showRefPicker,
+    isScreenFocused,
+    debouncedSearchQuery: debouncedPickerSearchQuery,
     supportsForgeSearch,
-    enabled: pickerQueryEnabled,
+    selectedItem,
+    withConnectedClient,
   });
 
-  const branchDetails = useMemo(
-    () => normalizeBranchDetails(branchSuggestionsQuery.data),
-    [branchSuggestionsQuery.data],
-  );
-  const forgeSearchAuthenticated =
-    !githubPrSearchQuery.data || githubPrSearchQuery.data.authState === "authenticated";
-  const prItems: ForgeSearchItem[] = useMemo(() => {
-    if (!forgeSearchAuthenticated) return [];
-    return githubPrSearchQuery.data?.items ?? [];
-  }, [forgeSearchAuthenticated, githubPrSearchQuery.data?.items]);
-
+  const workspaceStart = forkDraftSetup ? "fork" : "fresh";
   const baseItem = useMemo(
-    () => selectedItem ?? (checkoutStatus ? defaultBasePickerItem(checkoutStatus) : null),
-    [checkoutStatus, selectedItem],
+    () =>
+      selectedItem ??
+      (checkoutStatus ? defaultBasePickerItem(checkoutStatus, workspaceStart) : null),
+    [checkoutStatus, selectedItem, workspaceStart],
   );
   const { options, itemById, selectedOptionId }: PickerOptionData = useMemo(
     () =>
@@ -1290,19 +1283,13 @@ export function NewWorkspaceScreen({
     setProjectPickerOpen(true);
   }, []);
 
-  // On this screen, both project-pick and new-workspace open the chooser.
-  // Take precedence over global new-workspace navigation to preserve the draft.
-  const handleProjectPick = useCallback(() => {
-    openProjectPicker();
-    return true;
-  }, [openProjectPicker]);
-  useKeyboardActionHandler({
-    handlerId: `new-workspace-project-pick:${projectPickHandlerId}`,
-    actions: PROJECT_PICK_ACTIONS,
-    enabled: isScreenFocused,
-    isActive: isStillOnCreateScreen,
-    priority: 10,
-    handle: handleProjectPick,
+  // On this screen, both project-pick and new-workspace open the chooser. The
+  // screen's scope takes them ahead of global new-workspace navigation, which
+  // would drop the draft.
+  const actionScope = useActionScope("paseo/new-workspace", { active: isScreenFocused });
+  useActionHandler(PROJECT_PICK_ACTIONS, openProjectPicker, {
+    scope: actionScope,
+    enabled: isStillOnCreateScreen,
   });
 
   const openIsolationPicker = useCallback(() => {
@@ -1373,7 +1360,7 @@ export function NewWorkspaceScreen({
         ? checkoutRequestOrExplain(
             () =>
               setup.checkoutRequestFor(
-                selectedItem ?? defaultBasePickerItem(checkoutStatusForCreate),
+                selectedItem ?? defaultBasePickerItem(checkoutStatusForCreate, workspaceStart),
               ),
             t,
           )
@@ -1419,6 +1406,7 @@ export function NewWorkspaceScreen({
       t,
       withConnectedClient,
       workingDirectory,
+      workspaceStart,
     ],
   );
 
@@ -1521,7 +1509,12 @@ export function NewWorkspaceScreen({
             input.workspaceDirectory,
             input.name,
             undefined,
-            { command: input.command, args: input.args, workspaceId: input.workspaceId },
+            {
+              command: input.command,
+              args: input.args,
+              workspaceId: input.workspaceId,
+              defaultColors: getActiveTerminalDefaultColors(),
+            },
           );
           const terminal = createdTerminal.terminal;
           if (!terminal) {
@@ -1592,11 +1585,6 @@ export function NewWorkspaceScreen({
     [composerState, isPending],
   );
 
-  const pickerEmptyText =
-    branchSuggestionsQuery.isFetching || githubPrSearchQuery.isFetching
-      ? t("newWorkspace.refPicker.searching")
-      : t("newWorkspace.refPicker.noMatchingRefs");
-
   // The prompt is where the user types; when a field's picker closes, focus returns there rather
   // than to whatever had focus when the picker opened. A terminal profile that takes no prompt
   // shows a read-only command preview, so its pickers keep returning focus to their field.
@@ -1663,7 +1651,9 @@ export function NewWorkspaceScreen({
       selectedOptionId,
       onSelect: handleSelectOption,
       setSearchQuery: setPickerSearchQuery,
-      emptyText: pickerEmptyText,
+      isBranchesLoading,
+      isBranchesFetching,
+      isPrsFetching,
       showRefPicker,
       worktrees: projectWorktrees,
       actionFor: refActionFor,
@@ -1680,7 +1670,7 @@ export function NewWorkspaceScreen({
     },
   });
 
-  const importSession = useImportSession({ serverId: selectedServerId });
+  const importSession = useImportSession({ serverId: selectedServerId, newWorkspace: true });
 
   const isComposerFullscreen = composerEditing.isFullscreen(isTerminalLaunch);
   const composer = isTerminalLaunch ? (
@@ -1707,6 +1697,7 @@ export function NewWorkspaceScreen({
       attachments={NO_TERMINAL_ATTACHMENTS}
       onChangeAttachments={noopChangeAttachments}
       cwd={workingDirectory ?? ""}
+      getDraftRevision={getTerminalDraftRevision}
       clearDraft={noopClearDraft}
       autoFocus={terminalTakesPrompt}
       autoFocusKey={launchFocusKey}
@@ -1738,6 +1729,7 @@ export function NewWorkspaceScreen({
       onForgeChangeRequestDetected={handleForgeChangeRequestDetected}
       onForgeChangeRequestAutoAttach={handleForgeChangeRequestAutoAttach}
       cwd={workingDirectory ?? ""}
+      getDraftRevision={chatDraft.getRevision}
       clearDraft={handleClearDraft}
       autoFocus
       autoFocusKey={launchFocusKey}
@@ -1879,7 +1871,11 @@ function NewWorkspaceLayout({
   return (
     <>
       {fullscreen ? null : (
-        <MenuHeader borderless rightContent={isCompact ? importSessionButton : undefined} />
+        <MenuHeader
+          borderless
+          testID="new-workspace-header"
+          rightContent={isCompact ? importSessionButton : undefined}
+        />
       )}
       <View style={styles.content}>
         <TitlebarDragRegion />
@@ -1921,8 +1917,110 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 /**
+ * The ref picker's branch, change-request, and forge-wording queries. Default branch suggestions
+ * and forge wording warm while the picker trigger is visible so the first open paints settled;
+ * change-request search stays gated on opening the picker.
+ */
+function useRefPickerQueries(input: {
+  client: ReturnType<typeof useHostRuntimeClient>;
+  clientReady: boolean;
+  serverId: string;
+  sourceDirectory: string | null;
+  pickerOpen: boolean;
+  showRefPicker: boolean;
+  isScreenFocused: boolean;
+  debouncedSearchQuery: string;
+  supportsForgeSearch: boolean;
+  selectedItem: PickerItem | null;
+  withConnectedClient: () => DaemonClient;
+}) {
+  const {
+    client,
+    clientReady,
+    serverId,
+    sourceDirectory,
+    pickerOpen,
+    showRefPicker,
+    isScreenFocused,
+    debouncedSearchQuery,
+    supportsForgeSearch,
+    selectedItem,
+    withConnectedClient,
+  } = input;
+  const hasDirectory = sourceDirectory !== null;
+  const pickerQueryEnabled = pickerOpen && clientReady && hasDirectory;
+  const warmEnabled = showRefPicker && isScreenFocused && clientReady && hasDirectory;
+  const branchSuggestionsEnabled =
+    (pickerOpen || (warmEnabled && debouncedSearchQuery === "")) && clientReady && hasDirectory;
+
+  const branchSuggestionsQuery = useQuery({
+    queryKey: ["branch-suggestions", serverId, sourceDirectory, debouncedSearchQuery],
+    queryFn: async () => {
+      if (!sourceDirectory) {
+        throw new Error("Choose a project");
+      }
+      const connectedClient = withConnectedClient();
+      return connectedClient.getBranchSuggestions({
+        cwd: sourceDirectory,
+        query: debouncedSearchQuery || undefined,
+        limit: 20,
+      });
+    },
+    // Keep the previous result while typing a search query in the same project so rows do not
+    // blank out mid-search, without carrying branches across project or host switches.
+    placeholderData: (previousData, previousQuery) => {
+      const prevKey = previousQuery?.queryKey;
+      if (Array.isArray(prevKey) && prevKey[1] === serverId && prevKey[2] === sourceDirectory) {
+        return previousData;
+      }
+      return undefined;
+    },
+    enabled: branchSuggestionsEnabled,
+    staleTime: 15_000,
+  });
+
+  const changeRequestContext = useChangeRequestContext({
+    serverId,
+    cwd: sourceDirectory,
+    pickerOpen: pickerQueryEnabled || warmEnabled,
+    selectedItem,
+  });
+
+  const githubPrSearchQuery = useForgeSearchQuery({
+    client,
+    serverId,
+    cwd: sourceDirectory ?? "",
+    query: debouncedSearchQuery,
+    kinds: ["change_request"],
+    supportsForgeSearch,
+    enabled: pickerQueryEnabled,
+  });
+
+  const branchDetails = useMemo(
+    () => normalizeBranchDetails(branchSuggestionsQuery.data),
+    [branchSuggestionsQuery.data],
+  );
+  const forgeSearchAuthenticated =
+    !githubPrSearchQuery.data || githubPrSearchQuery.data.authState === "authenticated";
+  const prItems: ForgeSearchItem[] = useMemo(() => {
+    if (!forgeSearchAuthenticated) return [];
+    return githubPrSearchQuery.data?.items ?? [];
+  }, [forgeSearchAuthenticated, githubPrSearchQuery.data?.items]);
+
+  return {
+    branchDetails,
+    prItems,
+    changeRequestContext,
+    isBranchesLoading:
+      branchSuggestionsQuery.data === undefined && branchSuggestionsQuery.isFetching,
+    isBranchesFetching: branchSuggestionsQuery.isFetching,
+    isPrsFetching: githubPrSearchQuery.isFetching,
+  };
+}
+
+/**
  * The project's forge names its change requests: pull requests, or merge requests on GitLab.
- * The forge is looked up once the ref picker opens or a change request is chosen.
+ * The forge is looked up while the ref picker is shown or a change request is chosen.
  */
 function useChangeRequestContext(input: {
   serverId: string;
