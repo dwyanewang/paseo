@@ -768,30 +768,55 @@ test("rejects adoption refs that are not currently unmanaged on rw-base", () => 
   });
 });
 
-test("maintains an active feature and rejects duplicate promotion", () => {
+test("maintains multiple active features in one publication and rejects duplicate promotion", () => {
   withFixture({}, (fixture) => {
     promoteBoth(fixture);
-    const maintenanceRoot = path.join(fixture.fixtureRoot, "maintenance-one");
-    git(fixture.controlRoot, "branch", "maintenance/one", "rw-base");
-    git(fixture.controlRoot, "worktree", "add", maintenanceRoot, "maintenance/one");
-    writeFileSync(path.join(maintenanceRoot, "feature-one-fix.txt"), "fix\n");
-    git(maintenanceRoot, "add", "feature-one-fix.txt");
-    git(maintenanceRoot, "commit", "-m", "fix: maintain feature one");
-    git(maintenanceRoot, "push", "-u", "origin", "maintenance/one");
+    for (const name of ["one", "two"]) {
+      const maintenanceRoot = path.join(fixture.fixtureRoot, `maintenance-${name}`);
+      const branch = `maintenance/${name}`;
+      const file = `feature-${name}-fix.txt`;
+      git(fixture.controlRoot, "branch", branch, "rw-base");
+      git(fixture.controlRoot, "worktree", "add", maintenanceRoot, branch);
+      writeFileSync(path.join(maintenanceRoot, file), `${name} fix\n`);
+      git(maintenanceRoot, "add", file);
+      git(maintenanceRoot, "commit", "-m", `fix: maintain feature ${name}`);
+      git(maintenanceRoot, "push", "-u", "origin", branch);
+    }
 
-    const maintained = runManage(fixture, "maintain", [
+    const maintenanceArgs = [
       "--feature",
       "feature-one",
       "--branch",
       "maintenance/one",
+      "--feature",
+      "feature-two",
+      "--branch",
+      "maintenance/two",
+    ];
+    const ambiguousAdoption = runManage(fixture, "maintain", [
+      ...maintenanceArgs,
+      "--adopt-commit",
+      fixture.initialMain,
     ]);
+    assert.equal(ambiguousAdoption.status, 1);
+    assert.match(ambiguousAdoption.stderr, /--adopt-commit requires a single --feature/);
+
+    const maintained = runManage(fixture, "maintain", maintenanceArgs);
     assert.equal(maintained.status, 0, `${maintained.stdout}\n${maintained.stderr}`);
     const status = runManage(fixture, "status");
-    assert.match(status.stdout, /feature-one\tactive[^\n]*integrations=2/);
-    assert.equal(
-      readFileSync(path.join(fixture.buildRoot, "feature-one-fix.txt"), "utf8"),
-      "fix\n",
-    );
+    assert.equal(status.status, 0, status.stderr);
+    for (const name of ["one", "two"]) {
+      const head = git(fixture.controlRoot, "rev-parse", `maintenance/${name}`);
+      assert.ok(
+        status.stdout.includes(
+          `feature-${name}\tactive\tsource=maintenance/${name}@${head}\tintegrations=2`,
+        ),
+      );
+      assert.equal(
+        readFileSync(path.join(fixture.buildRoot, `feature-${name}-fix.txt`), "utf8"),
+        `${name} fix\n`,
+      );
+    }
 
     const duplicate = runManage(fixture, "promote", [
       "--feature",

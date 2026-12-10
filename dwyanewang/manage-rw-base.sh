@@ -15,8 +15,9 @@ Commands:
   promote --feature ID --branch BRANCH [--feature ID --branch BRANCH ...]
       Merge one or more synchronized source branches into rw-base as new features.
 
-  maintain --feature ID --branch BRANCH [--adopt-commit COMMIT ...]
-      Merge a synchronized maintenance branch for one active feature. Explicitly
+  maintain --feature ID --branch BRANCH [--feature ID --branch BRANCH ...]
+      Merge synchronized maintenance branches and validate the combined candidate.
+      With a single feature, --adopt-commit COMMIT may be repeated to explicitly
       adopt reviewed historical direct rw-base commits without rewriting history.
 
   retire --feature ID --replacement REF
@@ -1338,6 +1339,9 @@ load_feature_state
 if ((${#requested_adoption_refs[@]} > 0)) && [[ "$command_name" != maintain ]]; then
   fail "--adopt-commit is only accepted by maintain"
 fi
+if ((${#requested_adoption_refs[@]} > 0 && ${#requested_features[@]} != 1)); then
+  fail "--adopt-commit requires a single --feature"
+fi
 resolve_requested_adoptions
 require_no_unmanaged_commits
 
@@ -1350,9 +1354,6 @@ case "$command_name" in
     ((${#requested_features[@]} == ${#requested_branches[@]})) ||
       fail "each --feature must have one matching --branch"
     [[ -z "$replacement" ]] || fail "$command_name does not accept --replacement"
-    if [[ "$command_name" == maintain && ${#requested_features[@]} -ne 1 ]]; then
-      fail "maintain accepts exactly one feature/branch pair"
-    fi
     declare -A request_seen=()
     for index in "${!requested_features[@]}"; do
       feature=${requested_features[$index]}
