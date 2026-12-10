@@ -2663,6 +2663,51 @@ async function resolveBranchOffWorktreeSourcePlan(
   };
 }
 
+async function resolveCheckoutBranchPlan(
+  cwd: string,
+  source: Extract<WorktreeSource, { kind: "checkout-branch" }>,
+): Promise<WorktreeSourcePlan> {
+  await validateGitBranchName(cwd, source.branchName);
+  if (source.target?.kind === "remote") {
+    return resolveRemoteCheckoutBranchPlan({
+      cwd,
+      branchName: source.branchName,
+      target: source.target,
+    });
+  }
+  if (source.target?.kind === "local" && !(await localBranchExists(cwd, source.branchName))) {
+    throw new UnknownBranchError({ branchName: source.branchName, cwd });
+  }
+  await ensureLocalBranch(cwd, source.branchName);
+  const baseRef = await resolveCheckoutBranchBaseRef(cwd, source.branchName);
+  if (await isBranchCheckedOut(cwd, source.branchName)) {
+    const branchName = await resolveUniqueLocalBranchName(cwd, source.branchName);
+    const metadata = await resolveWorktreeMetadata({
+      cwd,
+      source,
+      branchName,
+      resolvedBaseRef: baseRef,
+    });
+    return {
+      branchName,
+      ...metadata,
+      addArguments: ["-b", branchName, "--no-track", source.branchName],
+    };
+  }
+
+  const metadata = await resolveWorktreeMetadata({
+    cwd,
+    source,
+    branchName: source.branchName,
+    resolvedBaseRef: baseRef,
+  });
+  return {
+    branchName: source.branchName,
+    ...metadata,
+    addArguments: [source.branchName],
+  };
+}
+
 async function resolveWorktreeSourcePlan({
   cwd,
   source,
@@ -2678,47 +2723,8 @@ async function resolveWorktreeSourcePlan({
       return resolveRestoredCommitSourcePlan(cwd, source);
     case "restore-from-base":
       return resolveRestoredWorktreeFromBasePlan(cwd, source);
-    case "checkout-branch": {
-      await validateGitBranchName(cwd, source.branchName);
-      if (source.target?.kind === "remote") {
-        return resolveRemoteCheckoutBranchPlan({
-          cwd,
-          branchName: source.branchName,
-          target: source.target,
-        });
-      }
-      if (source.target?.kind === "local" && !(await localBranchExists(cwd, source.branchName))) {
-        throw new UnknownBranchError({ branchName: source.branchName, cwd });
-      }
-      await ensureLocalBranch(cwd, source.branchName);
-      const baseRef = await resolveCheckoutBranchBaseRef(cwd, source.branchName);
-      if (await isBranchCheckedOut(cwd, source.branchName)) {
-        const branchName = await resolveUniqueLocalBranchName(cwd, source.branchName);
-        const metadata = await resolveWorktreeMetadata({
-          cwd,
-          source,
-          branchName,
-          resolvedBaseRef: baseRef,
-        });
-        return {
-          branchName,
-          ...metadata,
-          addArguments: ["-b", branchName, "--no-track", source.branchName],
-        };
-      }
-
-      const metadata = await resolveWorktreeMetadata({
-        cwd,
-        source,
-        branchName: source.branchName,
-        resolvedBaseRef: baseRef,
-      });
-      return {
-        branchName: source.branchName,
-        ...metadata,
-        addArguments: [source.branchName],
-      };
-    }
+    case "checkout-branch":
+      return resolveCheckoutBranchPlan(cwd, source);
     case "checkout-change-request":
     case "checkout-github-pr": {
       const localBranchCandidate = source.localBranchName ?? source.headRef;
@@ -3368,14 +3374,6 @@ async function localBranchExists(cwd: string, branchName: string): Promise<boole
   } catch {
     return false;
   }
-}
-
-async function gitRefExists(cwd: string, refName: string): Promise<boolean> {
-  const result = await runGitCommand(["show-ref", "--verify", "--quiet", refName], {
-    cwd,
-    acceptExitCodes: [0, 1],
-  });
-  return result.exitCode === 0;
 }
 
 async function gitRefsMatch(cwd: string, leftRef: string, rightRef: string): Promise<boolean> {
