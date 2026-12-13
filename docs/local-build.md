@@ -1,0 +1,186 @@
+# Paseo 本地构建
+
+本地构建由 `chore/build-paseo` 控制面管理；产品目录固定为
+`/home/yangfei/Projects/paseo`，正常停留在 `rw-main`。控制面不合入产品分支。
+`main` 镜像上游，`rw-base` 追加保存长期功能，`rw-main` 按
+`dwyanewang/rw-main-branches.txt` 的顺序叠加临时分支。
+
+不得直接修改两个 rw 分支，不得覆盖不洁净 worktree，不得重启 6767 daemon。
+保留 Gradle、Metro、NDK、Electron 缓存。工具链由 checkout 的 mise 配置激活；
+Wine 使用 `~/.local/share/paseo/wineprefix`，不清理默认 Wine prefix。
+控制工具需要 Python 3.9+（仅标准库），Bash 和 Node 入口保持原命令接口。
+
+## 请求与准备
+
+从用户消息时间记录 epoch 秒 `paseo_requested_at`，生成唯一 `paseo_run_id`。
+不能恢复消息时间时注明使用首次命令时间。整个请求、修复和重试沿用这两个值。
+
+```bash
+paseo_build_root=/home/yangfei/Projects/paseo
+paseo_preflight_state="$paseo_build_root/.dev/build-paseo-preflight.env"
+bash "$paseo_chore_root/dwyanewang/prepare-rw-main-for-build.sh" \
+  --build-root "$paseo_build_root" --run-id "$paseo_run_id" \
+  --requested-at "$paseo_requested_at" --state-file "$paseo_preflight_state" --push
+```
+
+`paseo_chore_root` 取 `git worktree list --porcelain` 中
+`branch refs/heads/chore/build-paseo` 对应的 worktree。所有控制入口使用同一把
+非阻塞锁：产品目录 `.dev/build-paseo-artifacts.lock`。
+
+首次同步固定本轮 main SHA，并保存 `main.snapshot` 和追加式 `main.refreshes`。
+后续 prepare 必须带原 `--run-id --no-fetch`；只有明确更新上游时单独使用
+`--refresh-main`，随后重新审查失效的 request。共享 tracking refs 可以前进，
+但本地 main 必须等于冻结快照，base、overlay 和 lifecycle 候选不得带入更晚上游。
+
+显式新增项按用户顺序追加 `--add-pr NUMBER` 或 `--add-branch BRANCH`；已有项改 PR
+用 `--update-pr BRANCH NUMBER`。新 PR 必须 OPEN、owner 为 dwyanewang、head 匹配；
+已有 CLOSED PR 可以保留，MERGED PR 只有 merge commit 已被快照包含才自动移除。
+不自动发现新 PR，不通过标题猜映射。长期功能走 lifecycle，一次性测试走 local overlay。
+
+| 退出码 | 后续动作                                                             |
+| ------ | -------------------------------------------------------------------- |
+| 0      | 普通 prepare 已 ready；record-review-result 仅记录证据，不表示可打包 |
+| 3      | 审查输出的 PASEO_REVIEW_REQUEST_FILE 中全部冻结区间                  |
+| 4      | 清单已更新；统一提交、推送控制分支，再原 run-id/no-fetch 重跑        |
+| 5      | rw-base lifecycle 冲突；在保留的 operation 中解决后 continue         |
+| 6      | rw-main 叠加冲突；在保留的 operation 中解决后原 prepare 重跑         |
+| 其他   | 按日志诊断并保留现场；未 ready 不启动产物构建                        |
+
+## 语义审查
+
+审查每项完整提交、路径、调用方和冲突解决 diff。rebase 后优先看 range-diff；
+patch 等价和无文本冲突都不能代替语义结论。一个简单待审分支由主代理审查；
+至少两个独立待审分支时，最多三个只读 reviewer subagent 并行审查，禁止改文件、
+移动 refs 或运行测试。每项返回 branch、main/head 区间、keep/remove/partial 和证据。
+主代理核对集合及全部坐标后自行接受，不等待用户人工确认。
+
+上游未完整吸收则 keep；完整吸收则显式 `--remove-branch`；部分吸收则回源删除重复
+实现、适配并定向验证。不能证明完整吸收时继续取证，最终默认 keep。
+所有项目完成后，以原新增/重映射参数加
+`--no-fetch --accept-review-request REQUEST` 接受。不要退回 main-only 接受。
+
+另一分支要回源时，先用同一 run/no-fetch 的
+`--record-review-result REQUEST BRANCH keep|remove EVIDENCE` 记录已完成结论。
+证据非空、坐标精确匹配才复用；remove 仍需最终显式删除。记录成功不重建、不写 ready。
+
+mergeability 预检只读模拟真实叠加顺序：文本和 .patch 冲突继续审查，结构或二进制冲突
+阻断。预检不解决冲突、不学习 rerere、不安装依赖、不运行构建或移动正式 refs。
+有冲突时趁审查等待期分别在冲突一方冻结 head 和 main 快照运行直接回归；一方红而
+main 绿是原有测试债，立即回源修复，避免重复消耗 readiness。
+
+## 冲突恢复与长期功能
+
+只修改 operation 打印的冲突路径并 git add；不得手工 commit/reset/rebase。
+以 git write-tree 填写 conflict-review.tsv 的 resolution-tree 行，并为双父和每条
+upstream 行填写非空、非 TODO 的保留或替代说明。缺行、旧 tree、未暂存、未跟踪或
+非冲突改动均不能续跑。add/add patch 必须保留双方 target 和修改的语义并集。
+rerere 只恢复内容，仍须暂存和审查；纠正旧解时重新记录实际审查的 tree。
+
+多个冲突逐步暂停，合法前缀不重做；clean merge 的双父、说明和预期 tree 均有恢复
+记录；已经被合法前缀包含的 overlay 是 no-op。重复冲突仅提示源维护，不自动 rebase。
+operation-status 和 abort 在源 head 前进后仍可用；publishing/awaiting-ready 阶段
+只能恢复，不能 abort。父 lifecycle 负责确认子 rw-main operation，不能手工 confirm。
+
+长期功能使用 manage-rw-base.sh 的 status/promote/maintain/retire。
+状态由第一父链结构化 trailers 重建；UNMANAGED 历史必须先核对，不自动推断或重复
+promote。历史直提已被受管功能接管时，在同一次 maintain 显式 --adopt-commit SHA；
+保留追加历史，不重写已推送 rw-base。retire 重放保留功能并记录 replacement。
+
+配置和产品使用同一 worktree 时，checkout 产品 tree 会删除配置文件。生命周期必须
+在切换前冻结完整执行器及相邻模块到临时目录，恢复期间沿用该快照；显式 helper 路径
+由调用者保持有效，不能在 checkout 后从原配置路径重新加载。
+
+请求内 lifecycle 同时传原 --run-id 和 --state-file，沿用快照且不 fetch/main push；
+冲突或 ready 写入失败后使用 continue --operation。成功 ready 可直接进入产物链。
+脱离请求的 standalone lifecycle 才同步最新 main。promote/maintain 前在源 worktree
+对本次非测试改动运行直接回归，候选测试不会替源功能兜底。
+
+新源 worktree 要提交时先 npm install --ignore-scripts、npm run postinstall、
+npm run build:server；不要软链产品 node_modules 来提交。删除导出后检查全部调用方。
+跨 workspace 的声明错误先构建拥有方；app 路由类型按当前候选刷新，不能宽类型强转。
+
+## Readiness 与缓存
+
+先合并完整候选，再验证一次。stamp miss 时按顺序运行 format:check、lint、
+build:server-deps、audio build、app typecheck、server/CLI build、全仓 typecheck。
+工具链只激活一次。通过后才移动本地 refs，并 atomic push rw-base/rw-main。
+失败或暂停作废旧 ready；ready 绑定控制 HEAD、main、rw-base、rw-main。
+
+readiness 可按相同 Git tree 复用，但工具链、实际 Node/npm、依赖/patch 和完整 dist
+摘要必须匹配。正式产物只接受 exact HEAD 的 server stamp，异常则重新构建。
+安装记录还绑定 npm 配置、安装元数据、workspace/bin 链接及本地归档内容；外部链接
+禁用复用，凭据不写记录。唯一受审查的 scripts 例外是 protocol benchmark:hermes 的
+精确标准命令，未知安装 hook 扩大输入并禁用例外。复用仍验证补丁，不能手造可信记录。
+
+候选测试在 readiness 后执行：冲突的精确同名直接回归及平台变体，变化区间内相关
+测试，以及依赖变化的相关源文件。排除 e2e/browser/real/local、Node runner、CLI
+script runner 和配置外的 app 文件，并记录覆盖缺口。从 workspace 运行，app 用
+--project unit，固定 LC_ALL=C LANG=C LANGUAGE=C，每批最多八个。超过 32 个适用
+测试时填写绑定 tree/完整集合的 capability-test-selection.tsv；直接回归必须 run，
+所有 run/skip 都需依据。验证不能把候选弄脏；PASS 绑定输入，发布恢复中失败保留进度。
+
+提交前快检在临时副本只检查冲突路径的 lint、format 和直接回归，不记 PASS、不替代
+readiness。它与 pre-commit、build 和可选 Playwright 验证不能并行。npm scripts
+承担格式和 lint；只运行相关测试文件。合并空 tree 的提交 hook 跳过 typecheck 时
+显式补跑。format 完成后才提交。
+
+## 产物与交付
+
+默认三端，可重复 --target server|android|windows，desktop 是 windows 别名。
+server-only 不准备 app 或下载服务；Android-only 构建 app 依赖；Windows 包含 server/CLI
+前置。明确不拉取时换为 --skip-preflight；临时测试分支同时追加 --local-branch。
+local overlay 冻结本地 SHA、验证候选后构建，并在退出时恢复 rw-main/删除临时分支；
+不改清单、正式 refs 或远端。
+
+每次 attempt 必须指定独立绝对 --run-dir。先通过 agent MCP 创建五分钟一次、三小时
+过期的 heartbeat；prompt 写明目录、请求、pid.env 恢复和禁止重启构建。
+创建 heartbeat 时尚不知道真实后台 PID；PID 会写入 `pid.env`，之后按该文件恢复。
+将 opaque ID
+传给产物脚本，脚本不使用 CLI 创建/删除 heartbeat。
+
+```bash
+source "$paseo_chore_root/dwyanewang/build-paseo-state.sh"
+paseo_prepare_artifact_run_dir "$paseo_artifact_run_dir" 60
+setsid bash "$paseo_chore_root/dwyanewang/build-paseo-artifacts.sh" \
+  --build-root "$paseo_build_root" --preflight-state "$paseo_preflight_state" \
+  --run-dir "$paseo_artifact_run_dir" --heartbeat-id "$paseo_heartbeat_id" \
+  >"$paseo_artifact_run_dir/launcher.log" 2>&1 < /dev/null &
+printf '%s\n' "$!" >"$paseo_artifact_run_dir/launcher.pid"
+paseo_wait_for_artifact_run "$paseo_artifact_run_dir" 20 60
+```
+
+产物链在锁内、所有输入验证后精确删除选中旧产物；保留其他格式和架构。只保留当前
+Windows zip 和按 mtime 最近两个历史 x64 zip，资源校验失败不轮转。
+
+Windows 交叉打包必须按 server 实际解析的 esbuild JS 版本准备 @esbuild/win32-x64，
+通过 afterPack 放在 app.asar.unpacked 的物理路径，保留原 afterPack 行为，并在 ZIP
+中验证版本和 Windows executable。--win 不会替 Linux node_modules 安装目标依赖。
+2026-12-13 已确认本地 0.17.6/0.18.1/0.20.3 旧 ZIP 都只带 Linux esbuild；仅改
+provider enabled 或 ESBUILD_BINARY_PATH 不能补齐缺失文件。上游 Windows CI 原生安装。
+
+Android prebuild 后使用八个 Metro worker 和 local-balanced Hermes。第一段单 worker
+并只 rerun bundle task；第二段八 worker、ARM64，不使用全局 rerun-tasks。
+已知旧/current bundle 目录必须恰有一个非空输出；第二段 producer 必须精确 UP-TO-DATE。
+Windows 必须等实时 bundle gate：MemAvailable >= 16 GiB 才并发，否则串行。
+失败终止并等待兄弟进程组，保留真实失败码。Windows-only 无 Android 前置。
+--android-native-jobs 1..64 仅限制第二段 CMake/Ninja 编译链接池，不改 Java/Kotlin 或
+Metro/Hermes；不指定保持原策略，不清缓存。新配置首次可能触发原生重编。
+
+产品仍跟踪 terminal-webview HTML 时生成并在退出时还原；已删除时不调用旧脚本。
+校验 Expo modules 接受 package-less 本地模块，拒绝残留。补丁刷新只移除受管包，
+安装后检查日志与反向应用结果，保留新文件/零上下文 patch 验证，不清空 node_modules。
+Hermes OOM 检查 AOT 最大函数大小，不通过关闭优化掩盖。Wine 缺 wine32 只修专用 prefix。
+
+交付以同一 attempt 的 exit-status=0 和 ready result.env 为准，不能只看 PID、zip
+或命令退出。报告版本、target、main 快照时间/SHA、artifact 路径、并行模式、原生预算、
+Windows retention，以及 summary 的 command_wall_seconds、CPU 和 memory/swap 字节字段。
+不把 systemd service_runtime 或文本 Memory peak 当作实际命令指标。
+
+请求目录保留 requested-at、main.snapshot/refreshes、全部 preflight 日志和阶段事件；
+attempt 保留 build/stages/branch 日志、pid.env、exit-status、terminal-state、result.env
+及 heartbeat.env。PASEO_BUILD_REQUEST_STAGE_LOG 是请求输入，PASEO_BUILD_STAGE_LOG 是
+attempt 输出，不能互换。成功或明确放弃前不能裁剪请求目录。终态后由同一 agent MCP
+删除 heartbeat，再以 PASEO_ARTIFACT_HEARTBEAT_DELETE_CONFIRMED=1 调用 cleanup helper。
+
+下载默认 8800/10800 秒，拒绝 6767；可 --no-serve-dist。keep 保持原 TTL，stop 只停止
+身份匹配的自有服务，不杀未知端口进程。最终核对两个 worktree 洁净与本地 refs。

@@ -1,14 +1,7 @@
-import assert from "node:assert/strict";
+import { matches, fileEquals, absent, assertExit, write } from "./test-support/build-control.mjs";
 import { spawnSync } from "node:child_process";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,18 +11,9 @@ const script = fileURLToPath(
   new URL("../dwyanewang/dependency-install-state.mjs", import.meta.url),
 );
 
-function run(root, command, args) {
-  return spawnSync(command, args, {
-    cwd: root,
-    encoding: "utf8",
-    env: { ...process.env, LC_ALL: "C", LANG: "C", LANGUAGE: "C" },
-    timeout: 30_000,
-  });
-}
-
 function writeJson(root, file, value) {
   mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
-  writeFileSync(path.join(root, file), `${JSON.stringify(value, null, 2)}\n`);
+  write(root, file, `${JSON.stringify(value, null, 2)}\n`);
 }
 
 function fixture(t) {
@@ -46,7 +30,7 @@ function fixture(t) {
     version: "1.0.0",
     scripts: { build: "node build.mjs" },
   });
-  writeFileSync(path.join(root, ".gitignore"), "node_modules/\n.dev/\n");
+  write(root, ".gitignore", "node_modules/\n.dev/\n");
   assert.equal(run(root, "git", ["init", "-q"]).status, 0);
   const installed = run(root, "npm", ["install", "--offline", "--no-audit", "--no-fund"]);
   assert.equal(installed.status, 0, installed.stderr);
@@ -70,9 +54,9 @@ test("reuses a verified installation when only the audited benchmark command is 
   manifest.scripts["benchmark:hermes"] = "node scripts/benchmark-validation-hermes.mjs";
   writeJson(root, "packages/protocol/package.json", manifest);
   const checked = state(root, "check");
-  assert.equal(checked.status, 0, `${checked.stdout}\n${checked.stderr}`);
-  assert.match(checked.stdout, /reuse/);
-  assert.equal(readFileSync(sentinel, "utf8"), "retained native cache");
+  assertExit(checked, 0);
+  matches(checked.stdout, /reuse/);
+  fileEquals(sentinel, "retained native cache");
 });
 
 test("detects damaged regular packages, executables and hidden lock inventory", (t) => {
@@ -84,7 +68,7 @@ test("detects damaged regular packages, executables and hidden lock inventory", 
     version: "1.0.0",
     bin: { example: "cli.js" },
   });
-  writeFileSync(path.join(source, "cli.js"), "#!/usr/bin/env node\n");
+  write(source, "cli.js", "#!/usr/bin/env node\n");
   const packed = run(source, "npm", ["pack", "--offline", "--json"]);
   assert.equal(packed.status, 0, packed.stderr);
   const archive = path.join(source, JSON.parse(packed.stdout)[0].filename);
@@ -154,12 +138,12 @@ test("unknown hooks keep script bodies and ordinary commands in the installation
   const manifest = JSON.parse(readFileSync(path.join(root, file)));
   manifest.scripts.postinstall = "node setup.mjs";
   writeJson(root, file, manifest);
-  writeFileSync(path.join(root, "packages/protocol/setup.mjs"), "// setup\n");
+  write(root, "packages/protocol/setup.mjs", "// setup\n");
   assert.equal(run(root, "git", ["add", "."]).status, 0);
   assert.equal(state(root, "record").status, 0);
-  writeFileSync(path.join(root, "packages/protocol/setup.mjs"), "// changed setup\n");
+  write(root, "packages/protocol/setup.mjs", "// changed setup\n");
   assert.equal(state(root, "check").status, 3);
-  writeFileSync(path.join(root, "packages/protocol/setup.mjs"), "// setup\n");
+  write(root, "packages/protocol/setup.mjs", "// setup\n");
   manifest.scripts["benchmark:hermes"] = "node scripts/benchmark-validation-hermes.mjs";
   writeJson(root, file, manifest);
   assert.equal(state(root, "check").status, 3);
@@ -169,9 +153,9 @@ test("formatting does not reinstall, while npm options and lock changes do", (t)
   const root = fixture(t);
   assert.equal(state(root, "record").status, 0);
   const manifest = JSON.parse(readFileSync(path.join(root, "package.json")));
-  writeFileSync(path.join(root, "package.json"), JSON.stringify(manifest));
+  write(root, "package.json", JSON.stringify(manifest));
   assert.equal(state(root, "check").status, 0);
-  writeFileSync(path.join(root, ".npmrc"), "ignore-scripts=true\n");
+  write(root, ".npmrc", "ignore-scripts=true\n");
   assert.equal(state(root, "check").status, 3);
   rmSync(path.join(root, ".npmrc"));
   const lock = JSON.parse(readFileSync(path.join(root, "package-lock.json")));
@@ -193,10 +177,7 @@ test("missing or retargeted workspace links cannot reuse the installation", (t) 
   symlinkSync(workspace, link);
   const external = mkdtempSync(path.join(tmpdir(), "paseo-install-external-workspace-"));
   t.after(() => rmSync(external, { recursive: true, force: true }));
-  writeFileSync(
-    path.join(external, "package.json"),
-    readFileSync(path.join(workspace, "package.json")),
-  );
+  write(external, "package.json", readFileSync(path.join(workspace, "package.json")));
   rmSync(workspace, { recursive: true, force: true });
   symlinkSync(external, workspace);
   assert.equal(state(root, "check").status, 3);
@@ -208,6 +189,15 @@ test("invalidation before a failed install leaves no reusable receipt", (t) => {
   assert.equal(state(root, "invalidate").status, 0);
   rmSync(path.join(root, "node_modules/.package-lock.json"));
   assert.equal(state(root, "record").status, 1);
-  assert.equal(existsSync(path.join(root, ".dev/build-paseo-install.json")), false);
+  absent(path.join(root, ".dev/build-paseo-install.json"));
   assert.equal(state(root, "check").status, 3);
 });
+
+function run(root, command, args) {
+  return spawnSync(command, args, {
+    cwd: root,
+    encoding: "utf8",
+    env: { ...process.env, LC_ALL: "C", LANG: "C", LANGUAGE: "C" },
+    timeout: 30_000,
+  });
+}

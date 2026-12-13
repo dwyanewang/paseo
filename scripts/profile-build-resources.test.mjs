@@ -1,6 +1,7 @@
+import { matches, text, read } from "./test-support/build-control.mjs";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,7 +20,7 @@ function run(...args) {
 }
 
 function readSummary(label) {
-  const entries = readFileSync(path.join(fixture, `${label}.summary`), "utf8")
+  const entries = read(fixture, `${label}.summary`)
     .trim()
     .split("\n")
     .map((line) => {
@@ -30,7 +31,7 @@ function readSummary(label) {
 }
 
 function readProfileUnitName(label) {
-  const transcript = readFileSync(path.join(fixture, `${label}.transcript.log`), "utf8");
+  const transcript = read(fixture, `${label}.transcript.log`);
   const match = transcript.match(/^Running as unit: ([^;\s]+)(?:;|$)/m);
   assert.ok(match, `missing transient unit name in ${label} transcript`);
   return match[1];
@@ -75,11 +76,11 @@ function killProcessGroupIfAlive(pid) {
 try {
   let result = run("--label", "INVALID", "--output-dir", fixture, "--", "true");
   assert.equal(result.status, 2);
-  assert.match(result.stderr, /--label must match/);
+  matches(result.stderr, /--label must match/);
 
   result = run("--label", "missing-command", "--output-dir", fixture, "--");
   assert.equal(result.status, 2);
-  assert.match(result.stderr, /a command is required/);
+  matches(result.stderr, /a command is required/);
 
   const systemdReady = spawnSync("systemctl", ["--user", "show-environment"], {
     stdio: "ignore",
@@ -104,21 +105,21 @@ try {
     repoRoot,
   );
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /Resource profile:/);
+  matches(result.stdout, /Resource profile:/);
 
   const successful = readSummary("successful");
   assert.equal(successful.get("exit_status"), "0");
-  assert.match(successful.get("systemd_run_exit_status"), /^\d+$/);
-  assert.match(successful.get("systemd_cleanup_degraded"), /^[01]$/);
+  matches(successful.get("systemd_run_exit_status"), /^\d+$/);
+  matches(successful.get("systemd_cleanup_degraded"), /^[01]$/);
   assert.ok(Number(successful.get("command_runtime_microseconds")) > 0);
   assert.ok(Number(successful.get("cgroup_cpu_time_microseconds")) >= 0);
   assert.ok(Number(successful.get("memory_peak_bytes")) > 0);
   assert.ok(Number(successful.get("sample_count")) > 0);
-  assert.match(successful.get("average_cpu_cores"), /^\d+[.]\d{3}$/);
-  assert.match(successful.get("host_cpu_percent"), /^\d+[.]\d{3}$/);
-  assert.match(successful.get("peak_sampled_cpu_cores"), /^\d+[.]\d{3}$/);
-  assert.match(
-    readFileSync(path.join(fixture, "successful.samples.tsv"), "utf8"),
+  matches(successful.get("average_cpu_cores"), /^\d+[.]\d{3}$/);
+  matches(successful.get("host_cpu_percent"), /^\d+[.]\d{3}$/);
+  matches(successful.get("peak_sampled_cpu_cores"), /^\d+[.]\d{3}$/);
+  matches(
+    read(fixture, "successful.samples.tsv"),
     /^timestamp\telapsed_seconds\tcpu_cores\thost_cpu_percent\t/,
   );
 
@@ -210,7 +211,7 @@ try {
   );
   try {
     waitUntil(() => existsSync(externalStopReady), 10_000, "profile command did not start");
-    const descendantPid = Number(readFileSync(externalStopChildPid, "utf8").trim());
+    const descendantPid = Number(text(externalStopChildPid).trim());
     assert.ok(Number.isInteger(descendantPid) && descendantPid > 1);
     externallyStopped.kill("SIGTERM");
     waitUntil(
@@ -230,7 +231,7 @@ try {
 
   result = run("--label", "successful", "--output-dir", fixture, "--", "true");
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /refusing to overwrite an existing profile/);
+  matches(result.stderr, /refusing to overwrite an existing profile/);
 
   console.log("profile-build-resources: 19 checks passed");
 } finally {

@@ -171,6 +171,8 @@ The `.test.` name alone does not identify a Vitest unit test. Files under `packa
 
 Tests that assert Git diagnostic text need a fixed locale: invoke their runner with `LC_ALL=C LANG=C LANGUAGE=C`. Otherwise a translated Git error can fail an English assertion even when behavior is correct. The build control scripts apply this environment only within candidate capability checks, across all workspace runners and batches, and include it in the audit used for PASS reuse. Source-worktree test invocations should set it explicitly too; do not change the machine's locale or shared Git configuration to fix a test run.
 
+Build-control integration tests register with Vitest and share Python standard-library fixtures in `scripts/test-support/build_fixture.py` for real Git, file, and process checks. Their thin entries must set `PYTHONOPTIMIZE=""` when spawning Python so the host environment cannot disable test assertions. Keep each test's public contract and failure output visible through its Vitest entry.
+
 ## Running tests locally
 
 Test suites in this repo are heavy. Running them in bulk freezes the machine, especially with multiple agents in parallel.

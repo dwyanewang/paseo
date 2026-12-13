@@ -1,6 +1,7 @@
-import assert from "node:assert/strict";
+import { matches, text } from "./test-support/build-control.mjs";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,12 +30,6 @@ function createFixture(buildGradle) {
   return { gradlePath, root };
 }
 
-function run(root, ...args) {
-  return spawnSync("bash", [script, "--build-root", root, ...args], {
-    encoding: "utf8",
-  });
-}
-
 try {
   const existing = createFixture(`react {
     bundleCommand = "export:embed"
@@ -43,15 +38,15 @@ try {
 `);
   let result = run(existing.root);
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /configured: Metro cache kept, workers=8/);
-  assert.match(
-    readFileSync(existing.gradlePath, "utf8"),
+  matches(result.stdout, /configured: Metro cache kept, workers=8/);
+  matches(
+    text(existing.gradlePath),
     /extraPackagerArgs = \["--reset-cache", "false", "--max-workers", "8"\]/,
   );
 
   result = run(existing.root);
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /already configured/);
+  matches(result.stdout, /already configured/);
 
   const inserted = createFixture(`react {
     bundleCommand = "export:embed"
@@ -60,8 +55,8 @@ try {
 `);
   result = run(inserted.root, "--metro-workers", "6");
   assert.equal(result.status, 0, result.stderr);
-  const insertedSource = readFileSync(inserted.gradlePath, "utf8");
-  assert.match(
+  const insertedSource = text(inserted.gradlePath);
+  matches(
     insertedSource,
     /bundleCommand = "export:embed"\n    extraPackagerArgs = \["--reset-cache", "false", "--max-workers", "6"\]/,
   );
@@ -73,7 +68,7 @@ try {
 `);
   result = run(invalidWorkers.root, "--metro-workers", "0");
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /must be in 1\.\.32/);
+  matches(result.stderr, /must be in 1\.\.32/);
 
   const ambiguous = createFixture(`react {
     bundleCommand = "export:embed"
@@ -83,11 +78,17 @@ try {
 `);
   result = run(ambiguous.root);
   assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /expected at most one active extraPackagerArgs assignment/);
+  matches(result.stderr, /expected at most one active extraPackagerArgs assignment/);
 
   console.log("configure-android-build: 5 checks passed");
 } finally {
   for (const fixture of fixtures) {
     rmSync(fixture, { recursive: true, force: true });
   }
+}
+
+function run(root, ...args) {
+  return spawnSync("bash", [script, "--build-root", root, ...args], {
+    encoding: "utf8",
+  });
 }

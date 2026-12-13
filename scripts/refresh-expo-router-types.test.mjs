@@ -1,6 +1,13 @@
-import assert from "node:assert/strict";
+import {
+  matches,
+  excludes,
+  assertExit,
+  mkdir,
+  read,
+  write,
+} from "./test-support/build-control.mjs";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,11 +24,12 @@ test("loads the SDK 57 typed-routes generator from router-server", () => {
       fixtureRoot,
       "node_modules/@expo/router-server/build/typed-routes",
     );
-    mkdirSync(path.join(appRoot, "src/app"), { recursive: true });
+    mkdir(appRoot, "src/app");
     mkdirSync(generatorRoot, { recursive: true });
-    writeFileSync(path.join(appRoot, "package.json"), '{"name":"router-sdk57-fixture"}\n');
-    writeFileSync(
-      path.join(generatorRoot, "index.js"),
+    write(appRoot, "package.json", '{"name":"router-sdk57-fixture"}\n');
+    write(
+      generatorRoot,
+      "index.js",
       `
       const fs = require("node:fs");
       const path = require("node:path");
@@ -34,8 +42,8 @@ test("loads the SDK 57 typed-routes generator from router-server", () => {
       encoding: "utf8",
       timeout: 10_000,
     });
-    assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
-    assert.match(result.stdout, /Expo Router types: refreshed/);
+    assertExit(result, 0);
+    matches(result.stdout, /Expo Router types: refreshed/);
   } finally {
     rmSync(fixtureRoot, { force: true, recursive: true });
   }
@@ -58,10 +66,10 @@ test("regenerates Expo Router declarations from the selected product tree", () =
     const typesRoot = path.join(appRoot, ".expo", "types");
     mkdirSync(routeRoot, { recursive: true });
     mkdirSync(typesRoot, { recursive: true });
-    writeFileSync(path.join(appRoot, "package.json"), '{"name":"router-fixture"}\n');
-    writeFileSync(path.join(appRoot, "src", "app", "index.tsx"), "export default null;\n");
-    writeFileSync(path.join(routeRoot, "[screenId].tsx"), "export default null;\n");
-    writeFileSync(path.join(typesRoot, "router.d.ts"), "stale declaration\n");
+    write(appRoot, "package.json", '{"name":"router-fixture"}\n');
+    write(appRoot, "src/app/index.tsx", "export default null;\n");
+    write(routeRoot, "[screenId].tsx", "export default null;\n");
+    write(typesRoot, "router.d.ts", "stale declaration\n");
     symlinkSync(path.join(repoRoot, "node_modules"), path.join(fixtureRoot, "node_modules"), "dir");
 
     const result = spawnSync(process.execPath, [helper, "--root", fixtureRoot], {
@@ -69,14 +77,11 @@ test("regenerates Expo Router declarations from the selected product tree", () =
       timeout: 10_000,
     });
 
-    assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
-    assert.match(result.stdout, /Expo Router types: refreshed/);
-    const declaration = readFileSync(path.join(typesRoot, "router.d.ts"), "utf8");
-    assert.doesNotMatch(declaration, /stale declaration/);
-    assert.match(
-      declaration,
-      /\/settings\/hosts\/\[serverId\]\/plugins\/\[pluginId\]\/\[screenId\]/,
-    );
+    assertExit(result, 0);
+    matches(result.stdout, /Expo Router types: refreshed/);
+    const declaration = read(typesRoot, "router.d.ts");
+    excludes(declaration, /stale declaration/);
+    matches(declaration, /\/settings\/hosts\/\[serverId\]\/plugins\/\[pluginId\]\/\[screenId\]/);
   } finally {
     rmSync(fixtureRoot, { force: true, recursive: true });
   }

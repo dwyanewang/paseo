@@ -42,6 +42,7 @@ vitest_files=(
   scripts/rw-main-review-gate.test.mjs
 )
 node_test_files=(
+  scripts/package-windows.test.mjs
   scripts/dependency-install-state.test.mjs
   scripts/configure-android-build.test.mjs
   scripts/prepare-patched-dependencies.test.mjs
@@ -60,6 +61,14 @@ printf 'build-paseo self-check: validating %d Shell scripts\n' "${#shell_scripts
 for shell_script in "${shell_scripts[@]}"; do
   bash -n "$shell_script"
 done
+
+python3 -B - "$script_dir" <<'PYTHON'
+import ast
+import sys
+from pathlib import Path
+for module in Path(sys.argv[1]).glob("*.py"):
+    ast.parse(module.read_text(), filename=str(module))
+PYTHON
 
 command -v node >/dev/null && command -v npx >/dev/null || {
   printf '%s\n' 'check-build-paseo: node and npx are required to run focused tests' >&2
