@@ -254,6 +254,17 @@ paseo_wait_for_artifact_run "$2" 1 5'''
     has(read(directory, "launch.env"), r"paseo_artifact_launch_status=running", r"paseo_artifact_launch_prepared_at=", r"paseo_artifact_launch_timeout_seconds=5")
 
 
+@case("builds Android with tracked Expo module diagnostics and package-less local modules")
+def tracked_modules(f):
+    write(f.build, "packages/app/modules/paseo-valid/package.json", '{"name":"paseo-valid","version":"0.1.0"}\n')
+    write(f.build, "packages/app/modules/paseo-local/expo-module.config.json", '{"platforms":["android"]}\n')
+    commit(f.build, "test: add tracked Expo modules", "packages/app/modules")
+    f.field("rw_main_after", git(f.build, "rev-parse", "HEAD"))
+    result = f.execute("tracked-modules", dict(target="android", no_serve_dist=True))
+    has(result.stdout, r"Expo module preflight: OK packages/app/modules/paseo-valid", r"Expo module preflight: OK packages/app/modules/paseo-local")
+    has(result.state, r"paseo_artifact_build_status=ready", r"paseo_artifact_targets=android")
+
+
 @case("rejects ignored Expo module remnants before deleting selected artifacts")
 def ignored_module(f):
     write(f.build, "packages/app/modules/paseo-word-stream/package.json", '{"name":"paseo-word-stream","version":"0.0.0"}\n')

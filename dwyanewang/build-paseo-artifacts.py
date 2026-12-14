@@ -87,6 +87,11 @@ def bridge(action, file="", data=None, allow=False):
                      cwd=build.root, data=None if data is None else json.dumps(data, default=str), allow=allow)
     if allow:
         return result
+    if action == "modules":
+        # Expo validation emits diagnostic lines rather than a JSON result.
+        if result.stdout:
+            emit(result.stdout)
+        return None
     return json.loads(result.stdout) if result.stdout.strip() else None
 
 
