@@ -95,6 +95,40 @@ try {
   ])
     reject(fixture(entries), "validate", message);
 
+  const newFilePatch = `diff --git a/b/node_modules/example/created.txt b/node_modules/example/created.txt
+new file mode 100644
+--- /dev/null
++++ b/node_modules/example/created.txt
+@@ -0,0 +1 @@
++created
+`;
+  const created = fixture([registration()], { [patchName]: newFilePatch });
+  assertExit(run(created, "validate"));
+  git(created, "init", "-b", "main");
+  git(created, "apply", `patches/${patchName}`);
+  fileEquals(path.join(created, "node_modules/example/created.txt"), "created\n");
+  assertExit(run(created, "verify"));
+  reject(
+    fixture([registration()], {
+      [patchName]: newFilePatch.replace(
+        "+++ b/node_modules/example/created.txt",
+        "+++ b/node_modules/outside/created.txt",
+      ),
+    }),
+    "validate",
+    /new-file target disagrees with diff --git/,
+  );
+  reject(
+    fixture([registration()], {
+      [patchName]: newFilePatch.replaceAll(
+        "node_modules/example/created.txt",
+        "node_modules/outside/created.txt",
+      ),
+    }),
+    "validate",
+    /target is outside/,
+  );
+
   const zero = fixture([registration()], {
     [patchName]: `diff --git a/node_modules/example/value.txt b/node_modules/example/value.txt
 --- a/node_modules/example/value.txt
@@ -251,7 +285,7 @@ try {
     fileEquals(lockFile, restore ? original : contents);
     if (restore) assert.equal(git(lockRoot, "status", "--porcelain"), "");
   }
-  console.log("prepare-patched-dependencies: 19 checks passed");
+  console.log("prepare-patched-dependencies: all checks passed");
 } finally {
   for (const root of fixtures) rmSync(root, { recursive: true, force: true });
 }

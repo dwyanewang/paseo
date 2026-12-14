@@ -169,6 +169,8 @@ Metro/Hermes；不指定保持原策略，不清缓存。新配置首次可能�
 产品仍跟踪 terminal-webview HTML 时生成并在退出时还原；已删除时不调用旧脚本。
 校验 Expo modules 接受 package-less 本地模块，拒绝残留。补丁刷新只移除受管包，
 安装后检查日志与反向应用结果，保留新文件/零上下文 patch 验证，不清空 node_modules。
+补丁的新增或删除文件以非 `/dev/null` 一侧确定实际 target；SVG 补丁曾在新增文件的
+无效旧侧带多余 `b/`，不能把该侧当作安装路径，但实际 target 仍须属于注册包。
 Hermes OOM 检查 AOT 最大函数大小，不通过关闭优化掩盖。Wine 缺 wine32 只修专用 prefix。
 
 交付以同一 attempt 的 exit-status=0 和 ready result.env 为准，不能只看 PID、zip

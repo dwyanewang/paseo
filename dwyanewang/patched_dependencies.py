@@ -115,8 +115,23 @@ def inventory(root):
     for patch in patches:
         matches = matching(entries, patch.name)
         need(matches, f"patches/{patch.name} has no registration in scripts/postinstall-patches.mjs")
-        targets = re.findall(r"^diff --git a/(\S+) b/(\S+)$", patch.read_text(), re.M)
-        need(targets, f"patches/{patch.name} has no diff --git targets")
+        source = patch.read_text()
+        headers = list(re.finditer(r"^diff --git a/(\S+) b/(\S+)$", source, re.M))
+        need(headers, f"patches/{patch.name} has no diff --git targets")
+        targets = []
+        for index, header in enumerate(headers):
+            before, after = header.groups()
+            block = source[header.end():headers[index + 1].start() if index + 1 < len(headers) else len(source)]
+            old = re.search(r"^--- (\S+)$", block, re.M)
+            new = re.search(r"^\+\+\+ (\S+)$", block, re.M)
+            # A /dev/null side has no filesystem target; Git uses the existing side.
+            if old and old[1] == "/dev/null":
+                need(new and new[1] == "b/" + after, f"patches/{patch.name} new-file target disagrees with diff --git")
+                before = after
+            elif new and new[1] == "/dev/null":
+                need(old and old[1] == "a/" + before, f"patches/{patch.name} deleted-file target disagrees with diff --git")
+                after = before
+            targets.append((before, after))
         for entry in matches:
             schedule = entry["cwd"], patch.name
             need(schedule not in scheduled, f"would apply patches/{patch.name} more than once from cwd {entry['cwd']}")
