@@ -8658,7 +8658,10 @@ export class Session {
       };
     }
     if (creationRequest.source.kind === "managed_directory") {
-      return this.handleWorkspaceCreateManagedDirectory(creationRequest, workspaceId);
+      return {
+        descriptor: await this.handleWorkspaceCreateManagedDirectory(creationRequest, workspaceId),
+        checkoutBranchCopy: null,
+      };
     }
     return creationRequest.source.kind === "directory"
       ? {
