@@ -3,4 +3,4 @@
 # Each entry records the main/head pair last semantically reviewed.
 
 refactor/provider-history-read # PR #4473 # reviewed-main:cf8b469cb21297ba7ab68ef7eb737e036dc0ccd6 # reviewed-head:3b0e6baf6ca05cf999d5a4ea5bd0b233ea473fe4
-feat/plugin-host-infrastructure # Temporary personal overlay # reviewed-main:cf8b469cb21297ba7ab68ef7eb737e036dc0ccd6 # reviewed-head:ce2c296e1741ec51ff4a28a6821951fcc71abaff
+feat/plugin-host-infrastructure # Temporary personal overlay # reviewed-main:cf8b469cb21297ba7ab68ef7eb737e036dc0ccd6 # reviewed-head:60da96ac2a54947e0a161e2c0a8fd2ff281cedea
