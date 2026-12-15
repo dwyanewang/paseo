@@ -5,7 +5,7 @@ import {
 } from "@getpaseo/protocol/notification-preferences";
 import type { ServerInfoStatusPayload, SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import type { ConnectionState } from "@getpaseo/client/internal/daemon-client";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createFakeDesktopBridge, createInMemoryKeyValueStorage } from "@/hooks/use-settings/fakes";
 import {
   APP_SETTINGS_QUERY_KEY,
@@ -293,5 +293,179 @@ describe("startSubscription push notification preferences sync", () => {
     });
 
     stop();
+  });
+
+  it("registers cached token immediately while refresh is pending and only re-registers if token changes", async () => {
+    const fake = createFakePushClient({
+      isConnected: true,
+      pushNotificationPreferences: true,
+    });
+    const { queryClient, settingsDeps } = makeSettingsEnv();
+
+    let resolveRefresh!: (token: string | null) => void;
+    const stop = startSubscription({
+      client: fake.client,
+      serverId: "srv-test",
+      queryClient,
+      settingsDeps,
+      resolveToken: (_serverId, options) => {
+        options?.onCachedToken?.("ExponentPushToken[cached-device]");
+        return new Promise<string | null>((resolve) => {
+          resolveRefresh = resolve;
+        });
+      },
+    });
+
+    expect(fake.registrations).toEqual([
+      {
+        token: "ExponentPushToken[cached-device]",
+        preferencesProvided: true,
+        preferences: DEFAULT_NOTIFICATION_PREFERENCES,
+      },
+    ]);
+
+    resolveRefresh("ExponentPushToken[cached-device]");
+    await flushMicrotasks();
+    expect(fake.registrations).toHaveLength(1);
+
+    stop();
+  });
+
+  it("updates registration when slow refresh returns a newer token than cached", async () => {
+    const fake = createFakePushClient({
+      isConnected: true,
+      pushNotificationPreferences: true,
+    });
+    const { queryClient, settingsDeps } = makeSettingsEnv();
+
+    let resolveRefresh!: (token: string | null) => void;
+    const stop = startSubscription({
+      client: fake.client,
+      serverId: "srv-test",
+      queryClient,
+      settingsDeps,
+      resolveToken: (_serverId, options) => {
+        options?.onCachedToken?.("ExponentPushToken[cached-device]");
+        return new Promise<string | null>((resolve) => {
+          resolveRefresh = resolve;
+        });
+      },
+    });
+
+    expect(fake.registrations).toHaveLength(1);
+    resolveRefresh("ExponentPushToken[refreshed-device]");
+    await flushMicrotasks();
+
+    expect(fake.registrations).toHaveLength(2);
+    expect(fake.registrations[1]?.token).toBe("ExponentPushToken[refreshed-device]");
+
+    stop();
+  });
+
+  it("retries token resolution on reconnect after an initial failure without cached token", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const fake = createFakePushClient({
+        isConnected: true,
+        pushNotificationPreferences: true,
+      });
+      const { queryClient, settingsDeps } = makeSettingsEnv();
+
+      let attempts = 0;
+      const stop = startSubscription({
+        client: fake.client,
+        serverId: "srv-test",
+        queryClient,
+        settingsDeps,
+        resolveToken: async () => {
+          attempts += 1;
+          if (attempts === 1) {
+            throw new Error("SERVICE_NOT_AVAILABLE");
+          }
+          return "ExponentPushToken[recovered-device]";
+        },
+      });
+
+      await flushMicrotasks();
+      expect(attempts).toBe(1);
+      expect(fake.registrations).toHaveLength(0);
+
+      fake.setConnected(false);
+      fake.setConnected(true);
+      await flushMicrotasks();
+
+      expect(attempts).toBe(2);
+      expect(fake.registrations).toEqual([
+        {
+          token: "ExponentPushToken[recovered-device]",
+          preferencesProvided: true,
+          preferences: DEFAULT_NOTIFICATION_PREFERENCES,
+        },
+      ]);
+
+      stop();
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("retries token resolution on foreground return without overlapping in-flight fetches", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const fake = createFakePushClient({
+        isConnected: true,
+        pushNotificationPreferences: true,
+      });
+      const { queryClient, settingsDeps } = makeSettingsEnv();
+      const foregroundListeners = new Set<() => void>();
+
+      let attempts = 0;
+      let finishSecondAttempt!: (token: string | null) => void;
+      const stop = startSubscription({
+        client: fake.client,
+        serverId: "srv-test",
+        queryClient,
+        settingsDeps,
+        subscribeForeground: (listener) => {
+          foregroundListeners.add(listener);
+          return () => {
+            foregroundListeners.delete(listener);
+          };
+        },
+        resolveToken: async () => {
+          attempts += 1;
+          if (attempts === 1) {
+            throw new Error("SERVICE_NOT_AVAILABLE");
+          }
+          return new Promise<string | null>((resolve) => {
+            finishSecondAttempt = resolve;
+          });
+        },
+      });
+
+      await flushMicrotasks();
+      expect(attempts).toBe(1);
+      expect(fake.registrations).toHaveLength(0);
+
+      for (const listener of foregroundListeners) listener();
+      for (const listener of foregroundListeners) listener();
+      expect(attempts).toBe(2);
+
+      finishSecondAttempt("ExponentPushToken[foreground-device]");
+      await flushMicrotasks();
+
+      expect(fake.registrations).toEqual([
+        {
+          token: "ExponentPushToken[foreground-device]",
+          preferencesProvided: true,
+          preferences: DEFAULT_NOTIFICATION_PREFERENCES,
+        },
+      ]);
+
+      stop();
+      expect(foregroundListeners.size).toBe(0);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

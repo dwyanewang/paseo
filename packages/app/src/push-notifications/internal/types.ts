@@ -14,12 +14,18 @@ export type PushNotificationClient = Pick<
   on?: (type: "status", handler: (message: SessionOutboundMessage) => void) => () => void;
 };
 
+export interface ResolvePushTokenOptions {
+  /** Called once permission passes and a cached token is available before network refresh finishes. */
+  onCachedToken?: (token: string) => void;
+}
+
 export interface StartPushNotificationsInput {
   client: PushNotificationClient;
   serverId: string;
   queryClient?: QueryClient;
   settingsDeps?: SettingsDeps;
-  resolveToken?: (serverId: string) => Promise<string | null>;
+  resolveToken?: (serverId: string, options?: ResolvePushTokenOptions) => Promise<string | null>;
+  subscribeForeground?: (listener: () => void) => () => void;
 }
 
 export interface RevokePushNotificationsInput {

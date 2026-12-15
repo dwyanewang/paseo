@@ -12,11 +12,18 @@ import {
   type AppSettings,
   type SettingsDeps,
 } from "@/hooks/use-settings/storage";
-import type { RevokePushNotificationsInput, StartPushNotificationsInput } from "./types";
+import type {
+  ResolvePushTokenOptions,
+  RevokePushNotificationsInput,
+  StartPushNotificationsInput,
+} from "./types";
 
-async function defaultResolveToken(serverId: string): Promise<string | null> {
+async function defaultResolveToken(
+  serverId: string,
+  options?: ResolvePushTokenOptions,
+): Promise<string | null> {
   const { resolveExpoPushToken } = await import("./expo-token");
-  return resolveExpoPushToken(serverId);
+  return resolveExpoPushToken(serverId, options);
 }
 
 async function loadInitialAppSettings(settingsDeps?: SettingsDeps): Promise<AppSettings> {
@@ -38,6 +45,7 @@ function readCachedPreferences(queryClient: QueryClient): NotificationPreference
 export function startSubscription(input: StartPushNotificationsInput): () => void {
   let stopped = false;
   let token: string | null = null;
+  let resolvingToken = false;
   let lastRegisteredSignature: string | null = null;
   const queryClient = input.queryClient ?? appQueryClient;
   const resolveToken = input.resolveToken ?? defaultResolveToken;
@@ -67,6 +75,30 @@ export function startSubscription(input: StartPushNotificationsInput): () => voi
     }
   };
 
+  const resolveAndRegister = () => {
+    if (stopped || resolvingToken) {
+      return;
+    }
+    resolvingToken = true;
+    void resolveToken(input.serverId, {
+      onCachedToken: (cachedToken) => {
+        if (stopped || token !== null) return;
+        token = cachedToken;
+        register();
+      },
+    })
+      .then((resolved) => {
+        if (stopped) return undefined;
+        token = resolved;
+        register();
+        return undefined;
+      })
+      .catch((error) => console.warn("[PushNotifications] Failed to register push token", error))
+      .finally(() => {
+        resolvingToken = false;
+      });
+  };
+
   if (!preferencesReady) {
     void loadInitialAppSettings(input.settingsDeps)
       .then((loaded) => {
@@ -85,23 +117,27 @@ export function startSubscription(input: StartPushNotificationsInput): () => voi
       });
   }
 
-  void resolveToken(input.serverId)
-    .then((resolved) => {
-      if (stopped) return undefined;
-      token = resolved;
-      register();
-      return undefined;
-    })
-    .catch((error) => console.warn("[PushNotifications] Failed to register push token", error));
+  resolveAndRegister();
 
   const unsubscribeConnection = input.client.subscribeConnectionStatus((state) => {
     if (state.status === "connected") {
       lastRegisteredSignature = null;
-      register(true);
+      if (token) {
+        register(true);
+      } else {
+        resolveAndRegister();
+      }
     } else {
       lastRegisteredSignature = null;
     }
   });
+
+  const unsubscribeForeground =
+    input.subscribeForeground?.(() => {
+      if (!token) {
+        resolveAndRegister();
+      }
+    }) ?? (() => undefined);
 
   const unsubscribeStatus =
     input.client.on?.("status", (message) => {
@@ -126,6 +162,7 @@ export function startSubscription(input: StartPushNotificationsInput): () => voi
   return () => {
     stopped = true;
     unsubscribeConnection();
+    unsubscribeForeground();
     unsubscribeStatus();
     unsubscribeQueryCache();
   };
