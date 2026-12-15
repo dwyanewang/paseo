@@ -1,8 +1,4 @@
-import { execFileSync } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 // Load the copies the Expo CLI uses for prebuild, not older hoisted ones.
@@ -102,6 +98,10 @@ it("follows system rotation on Android", async () => {
 }, 30_000);
 
 it("embeds a local Expo push project for Android production builds", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
   const root = await mkdtemp(join(tmpdir(), "paseo-android-push-"));
   const projectIdFile = join(root, "project-id");
   const projectId = "12345678-90ab-4cde-8123-456789abcdef";
@@ -145,6 +145,9 @@ it("embeds a local Expo push project for Android production builds", async () =>
 });
 
 it("allows all orientations on iPhone and iPad", async () => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
   const root = await mkdtemp(join(tmpdir(), "paseo-ios-config-"));
   try {
     const { exp } = await getPrebuildConfigAsync(__dirname, { platforms: ["ios"] });
@@ -279,7 +282,8 @@ describe("app icons", () => {
   it("copies the iOS Icon Composer bundle during prebuild", async () => {
     const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } =
       await import("node:fs");
-    const { resolve } = await import("node:path");
+    const { tmpdir } = await import("node:os");
+    const { join, resolve } = await import("node:path");
     const prevCwd = process.cwd();
     const root = mkdtempSync(join(tmpdir(), "paseo-ios-icons-"));
     try {
@@ -317,7 +321,8 @@ describe("app icons", () => {
   it("generates Android adaptive foreground, monochrome, and background icon resources during prebuild", async () => {
     const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } =
       await import("node:fs");
-    const { resolve } = await import("node:path");
+    const { tmpdir } = await import("node:os");
+    const { join, resolve } = await import("node:path");
     const prevCwd = process.cwd();
     const root = mkdtempSync(join(tmpdir(), "paseo-android-icons-"));
     try {
