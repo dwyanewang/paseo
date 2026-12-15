@@ -38,7 +38,7 @@ import {
 } from "react";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { useIsFocused } from "expo-router/react-navigation";
-import { BackHandler, Text, View } from "react-native";
+import { BackHandler, Text, View, type ViewProps } from "react-native";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter, type Href } from "expo-router";
 import * as Clipboard from "expo-clipboard";
@@ -152,6 +152,7 @@ import {
   type WorkspaceDesktopTabRowItem,
 } from "@/screens/workspace/workspace-desktop-tabs-row";
 import { useDesktopBrowserNewTabRequests } from "@/desktop/browser/new-tab-requests";
+import { useWorkspaceSwitchLayout } from "@/mobile-panels/switch-cover";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import { useWorkspaceExplorerControls } from "@/screens/workspace/workspace-explorer-toggle";
 import {
@@ -455,7 +456,7 @@ export const WorkspaceScreen = memo(function WorkspaceScreen({
 interface WorkspaceHeaderTitleBarProps {
   isLoading: boolean;
   title: string;
-  subtitle: string;
+  subtitle: string | null;
   isSubtitleDistinct: boolean;
   currentBranchName: string | null;
   normalizedServerId: string;
@@ -653,7 +654,7 @@ function renderWorkspaceContent(input: RenderWorkspaceContentInput): React.React
 interface WorkspaceHeaderFields {
   isWorkspaceHeaderLoading: boolean;
   workspaceHeaderTitle: string;
-  workspaceHeaderSubtitle: string;
+  workspaceHeaderSubtitle: string | null;
   isWorkspaceHeaderSubtitleDistinct: boolean;
   isGitCheckout: boolean;
   currentBranchName: string | null;
@@ -688,7 +689,7 @@ function deriveWorkspaceHeaderFields(input: {
     return {
       isWorkspaceHeaderLoading: true,
       workspaceHeaderTitle: "",
-      workspaceHeaderSubtitle: "",
+      workspaceHeaderSubtitle: null,
       isWorkspaceHeaderSubtitleDistinct: false,
       isGitCheckout: false,
       currentBranchName: null,
@@ -3591,6 +3592,7 @@ function WorkspaceScreenContent({
     },
   );
 
+  const handleWorkspaceLayout = useWorkspaceSwitchLayout(normalizedServerId, normalizedWorkspaceId);
   const renderedWorkspaceScreen = (
     <RenderProfile id="WorkspaceScreenContent">
       <View style={containerStyle}>
@@ -3651,6 +3653,7 @@ function WorkspaceScreenContent({
       overlay={gatedWorkspaceScreen}
       workspaceKey={persistenceKey}
       sheetPaneHost={sheetPaneHost}
+      onLayout={handleWorkspaceLayout}
     >
       <WorkspaceMarkdownLinks
         workspace={workspaceDescriptor}
@@ -3675,6 +3678,7 @@ function PostUnarchiveOverlayShell({
   overlay,
   workspaceKey,
   sheetPaneHost,
+  onLayout,
   children,
 }: {
   isHoldingHandoff: boolean;
@@ -3682,11 +3686,12 @@ function PostUnarchiveOverlayShell({
   overlay: ReactNode;
   workspaceKey: string | null;
   sheetPaneHost: Parameters<typeof WorkspaceContentProviders>[0]["sheetPaneHost"];
+  onLayout?: ViewProps["onLayout"];
   children: ReactNode;
 }) {
   const showContent = !overlay || isHoldingHandoff;
   return (
-    <View style={styles.postUnarchiveOverlayHost}>
+    <View style={styles.postUnarchiveOverlayHost} onLayout={onLayout}>
       {showContent ? (
         <View
           style={
