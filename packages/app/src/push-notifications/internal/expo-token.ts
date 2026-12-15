@@ -2,15 +2,13 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import Constants from "expo-constants";
 import * as Notifications from "expo-notifications";
 import { Platform } from "react-native";
-import { z } from "zod";
 import { readValidatedString } from "@/storage/validated-storage";
-
-const STORAGE_PREFIX = "@paseo:expo-push-token:";
-const ExpoPushTokenSchema = z.string().trim().min(1);
-
-function storageKey(serverId: string): string {
-  return `${STORAGE_PREFIX}${serverId}`;
-}
+import {
+  ExpoPushTokenSchema,
+  expoPushTokenStorageKey,
+  resolveExpoPushTokenWithDeps,
+} from "./expo-token-resolution";
+import type { ResolvePushTokenOptions } from "./types";
 
 function getExpoProjectId(): string | null {
   if (Platform.OS === "android") {
@@ -34,37 +32,37 @@ async function ensurePushPermission(): Promise<boolean> {
 }
 
 export async function readCachedExpoPushToken(serverId: string): Promise<string | null> {
-  return readValidatedString(AsyncStorage, storageKey(serverId), ExpoPushTokenSchema);
+  return readValidatedString(AsyncStorage, expoPushTokenStorageKey(serverId), ExpoPushTokenSchema);
 }
 
 export async function removeCachedExpoPushToken(serverId: string): Promise<void> {
-  await AsyncStorage.removeItem(storageKey(serverId));
+  await AsyncStorage.removeItem(expoPushTokenStorageKey(serverId));
 }
 
-export async function resolveExpoPushToken(serverId: string): Promise<string | null> {
-  const key = storageKey(serverId);
-  const cached = await readValidatedString(AsyncStorage, key, ExpoPushTokenSchema);
-  if (!(await ensurePushPermission())) {
-    await AsyncStorage.removeItem(key);
-    return null;
-  }
-
-  if (Platform.OS === "android") {
-    await Notifications.setNotificationChannelAsync("default", {
-      name: "default",
-      importance: Notifications.AndroidImportance.DEFAULT,
-    });
-  }
-
-  const projectId = getExpoProjectId();
-  if (!projectId) {
-    console.warn("[PushNotifications] Missing EAS projectId; cannot fetch Expo push token");
-    return cached;
-  }
-
-  const result = await Notifications.getExpoPushTokenAsync({ projectId });
-  const token = result.data.trim();
-  if (!token) return cached;
-  await AsyncStorage.setItem(key, token);
-  return token;
+export async function resolveExpoPushToken(
+  serverId: string,
+  options?: ResolvePushTokenOptions,
+): Promise<string | null> {
+  return resolveExpoPushTokenWithDeps(
+    serverId,
+    {
+      storage: AsyncStorage,
+      ensurePermission: ensurePushPermission,
+      prepareChannel:
+        Platform.OS === "android"
+          ? async () => {
+              await Notifications.setNotificationChannelAsync("default", {
+                name: "default",
+                importance: Notifications.AndroidImportance.DEFAULT,
+              });
+            }
+          : undefined,
+      getProjectId: getExpoProjectId,
+      fetchToken: async (projectId) => {
+        const result = await Notifications.getExpoPushTokenAsync({ projectId });
+        return result.data;
+      },
+    },
+    options,
+  );
 }
