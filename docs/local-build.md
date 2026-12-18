@@ -27,10 +27,25 @@ bash "$paseo_chore_root/dwyanewang/prepare-rw-main-for-build.sh" \
 `branch refs/heads/chore/build-paseo` 对应的 worktree。所有控制入口使用同一把
 非阻塞锁：产品目录 `.dev/build-paseo-artifacts.lock`。
 
-首次同步固定本轮 main SHA，并保存 `main.snapshot` 和追加式 `main.refreshes`。
-后续 prepare 必须带原 `--run-id --no-fetch`；只有明确更新上游时单独使用
-`--refresh-main`，随后重新审查失效的 request。共享 tracking refs 可以前进，
-但本地 main 必须等于冻结快照，base、overlay 和 lifecycle 候选不得带入更晚上游。
+### 选择上游基线
+
+首次 prepare 拉取 `upstream` 和 `origin`，默认选用最新 `upstream/main`。
+要固定上游版本，可用 `/build-paseo --main-commit 9b3fbfe57`，或说“按 9b3fbfe57 打 APK”。
+在上面的 prepare 命令末尾追加 `--main-commit 9b3fbfe57`，产物脚本仍使用 `--preflight-state`。
+指定的 SHA 只决定上游基线，最终构建仍包含 `rw-base` 的长期功能和清单中的临时分支。
+
+可以使用完整 SHA 或唯一的短 SHA（7 至 40 位十六进制）。拉取后解析为完整提交 ID，
+校验它属于 `upstream/main` 历史，并且本地 `main` 和 `origin/main` 都能快进到该提交或已在该提交。
+目标无效、缩写有歧义或需要回退时停止，保留原分支，不自动改用最新提交。
+若本地功能已包含更晚的上游提交，按冻结快照规则停止并报告具体分支。
+
+首次同步保存 `main.snapshot` 和追加式 `main.refreshes`。重试沿用原 `--run-id`，
+只加 `--no-fetch` 复用完整 SHA，不重传 `--main-commit`。只有用户明确要求更换基线时，
+才用 `--refresh-main --main-commit SHA` 指定新版本，或单独用 `--refresh-main` 选择最新上游，
+随后重新审查失效的 request。共享 tracking refs 可以前进，但本地 main 必须等于冻结快照，
+base、overlay 和 lifecycle 候选不得带入更晚上游。
+
+### 管理临时分支
 
 显式新增项按用户顺序追加 `--add-pr NUMBER` 或 `--add-branch BRANCH`；已有项改 PR
 用 `--update-pr BRANCH NUMBER`。新 PR 必须 OPEN、owner 为 dwyanewang、head 匹配；

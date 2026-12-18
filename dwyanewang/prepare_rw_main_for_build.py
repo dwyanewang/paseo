@@ -15,8 +15,8 @@ from lifecycle import (
 
 
 def options(argv):
-    values = dict(root="", state="", run_id="", requested="", push=False, no_fetch=False, refresh=False, recording=False, accepting=False, sync=[])
-    scalar = {"--build-root": "root", "--state-file": "state", "--run-id": "run_id", "--requested-at": "requested"}
+    values = dict(root="", state="", run_id="", requested="", main_commit=None, push=False, no_fetch=False, refresh=False, recording=False, accepting=False, sync=[])
+    scalar = {"--build-root": "root", "--state-file": "state", "--run-id": "run_id", "--requested-at": "requested", "--main-commit": "main_commit"}
     flags = {"--push": "push", "--no-fetch": "no_fetch", "--refresh-main": "refresh"}
     forwarding = {"--add-pr": 1, "--add-branch": 1, "--remove-branch": 1, "--accept-main-review": 1, "--accept-review-request": 1, "--accept-branch-head": 2, "--update-pr": 2, "--record-review-result": 4}
     index = 0
@@ -24,6 +24,8 @@ def options(argv):
         flag = argv[index]
         if flag in ["--help", "-h"]:
             print("Usage: bash dwyanewang/prepare-rw-main-for-build.sh --build-root PATH --run-id ID [options]\n" + "\n".join([*scalar, *flags, *forwarding]))
+            print("--main-commit SHA selects an upstream/main commit by unique ID (7-40 hex digits) "
+                  "on initial sync or --refresh-main. Omit it for latest. Retry with --no-fetch alone.")
             return None
         if flag in flags:
             values[flags[flag]] = True
@@ -33,6 +35,8 @@ def options(argv):
         need(count and index + count < len(argv), "Unknown argument or missing value: " + flag, 2)
         if flag in scalar:
             need(not values[scalar[flag]], flag + " may only be specified once.", 2)
+            if flag == "--main-commit":
+                need(re.fullmatch(r"[0-9a-fA-F]{7,40}", argv[index + 1]), "--main-commit requires a 7-40 digit hexadecimal commit ID.", 2)
             values[scalar[flag]] = argv[index + 1]
         else:
             values["sync"].extend(argv[index:index + count + 1])
@@ -45,6 +49,7 @@ def options(argv):
     need(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}", opt.run_id), "--run-id is required; retries must reuse the original ID with --no-fetch or --refresh-main.", 2)
     need(not opt.requested or re.fullmatch(r"[1-9][0-9]{0,9}", opt.requested), "invalid request time", 2)
     need(not (opt.no_fetch and opt.refresh), "--no-fetch and --refresh-main are mutually exclusive.", 2)
+    need(not (opt.no_fetch and opt.main_commit), "--no-fetch reuses the frozen snapshot. Omit --main-commit on retries.", 2)
     need(not opt.accepting or opt.no_fetch, "Accepting review requires the same --run-id and --no-fetch; refresh separately before reviewing.", 2)
     need(not opt.recording or opt.no_fetch, "Recording review requires the same --run-id and --no-fetch; create the frozen review request first.", 2)
     return opt
@@ -111,6 +116,21 @@ class Preflight:
         if status:
             raise ControlError(label + " failed", status)
 
+    def main_target(self):
+        upstream = tip(self.control, "refs/remotes/upstream/main")
+        need(upstream, "missing upstream/main after fetch")
+        requested = self.opt.main_commit
+        if not requested:
+            return upstream
+        matches = git(self.control, "rev-parse", "--disambiguate=" + requested.lower()).splitlines()
+        need(matches, f"--main-commit {requested} was not found after fetch")
+        need(len(matches) == 1, f"--main-commit {requested} is ambiguous. Use the full commit ID.")
+        target = matches[0]
+        need(git(self.control, "cat-file", "-t", target) == "commit", f"--main-commit {requested} is not a commit")
+        need(contains(self.control, target, upstream), f"--main-commit {target} is outside upstream/main")
+        stage(f"main:pin requested={requested} commit={target} upstream={upstream}")
+        return target
+
     def synchronize(self):
         opt = self.opt
         snapshot, refreshes = self.run_dir / "main.snapshot", self.run_dir / "main.refreshes"
@@ -139,21 +159,28 @@ class Preflight:
         main_worktree = worktree_for(self.control, "main")
         if main_worktree:
             clean(main_worktree)
-        started, before = int(time.time()), tip(self.control, "main")
+        started, before = int(time.time()), tip(self.control, "refs/heads/main")
+        need(before, "missing local branch: main")
         if opt.no_fetch:
             frozen_inputs(self.control, frozen)
             stage(f"main:reuse snapshot={frozen} frozen-at={frozen_at}")
         else:
             for remote in ["upstream", "origin"]:
                 self.timed("main:fetch-" + remote, ["git", "fetch", remote, *(["--prune"] if remote == "origin" else [])])
+            frozen = self.main_target()
+            origin = tip(self.control, "refs/remotes/origin/main")
+            need(tip(self.control, "refs/heads/main") == before, "main moved during fetch")
+            for branch, current in [("main", before), ("origin/main", origin)]:
+                need(not current or contains(self.control, current, frozen),
+                     f"{branch} at {current} cannot fast-forward to {frozen}. Refusing to rewind or replace history.")
             if main_worktree:
-                git(main_worktree, "merge", "--ff-only", "upstream/main")
+                git(main_worktree, "merge", "--ff-only", frozen)
             else:
-                need(contains(self.control, "main", "upstream/main"), "main cannot be fast-forwarded to upstream/main")
-                git(self.control, "branch", "-f", "main", "upstream/main")
-            frozen, frozen_at = tip(self.control, "main"), str(int(time.time()))
-            if tip(self.control, "refs/remotes/origin/main") != frozen:
-                self.timed("main:push", ["git", "push", "origin", "main:main"])
+                git(self.control, "branch", "-f", "main", frozen)
+            need(tip(self.control, "refs/heads/main") == frozen, "main moved during synchronization")
+            frozen_at = str(int(time.time()))
+            if origin != frozen:
+                self.timed("main:push", ["git", "push", "origin", frozen + ":refs/heads/main"])
             atomic_write(snapshot, frozen + " " + frozen_at + "\n")
             with refreshes.open("a") as output:
                 output.write(f"{frozen} {frozen_at} {reason}\n")

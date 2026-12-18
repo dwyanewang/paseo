@@ -14,7 +14,7 @@ class Fixture:
         self.feature, self.bin = parent / "feature-one", parent / "bin"
         self.state, self.log, self.mise_log = parent / "preflight.env", parent / "commands.log", parent / "mise-calls.log"
         self.bin.mkdir()
-        advance, rebuild = 7 <= case <= 14, case in [1, 3, 4, 5, 6, 15]
+        advance, rebuild = 7 <= case <= 14 or case >= 16, case in [1, 3, 4, 5, 6, 15]
         seed(self.control, workspaces=["highlight", "relay", "protocol", "client", "server", "cli"], files={"seed.txt": "seed\n"}, message="seed")
         self.reviewed = self.g("rev-parse", "main")
         if advance:
@@ -267,7 +267,87 @@ def failed_readiness(f, _case):
     f.unlocked()
 
 
-CONTRACTS = [no_op, stamp, locked, recovery, recovery, recovery, recovery, invalid_request, record_review, invalid_request, semantic_review, frozen_request, missing_snapshot, missing_snapshot, ancestry, failed_readiness]
+def pinned_review(f, _case):
+    base = f.parent / "base"
+    f.g("worktree", "add", base, "rw-base")
+    write(base, "base.txt", "persistent feature\n")
+    commit(base, "persistent feature", "base.txt")
+    later = f.advance("later.txt", "later upstream\n")
+    args = ["--run-id", "pinned"]
+    pending = request(f.prepare(*args, "--main-commit", f.upstream_main[:9], status=3))
+    assert f.g("rev-parse", "upstream/main") == later
+    assert f.g("rev-parse", "main") == f.remote("main") == f.upstream_main
+    has(pending.read_text(), f"^main\t{f.upstream_main}$")
+    snapshot = read(f.runs / "pinned", "main.snapshot")
+    has(snapshot, f"^{f.upstream_main} [0-9]+$")
+    f.g("worktree", "remove", base)
+    f.prepare(*args, "--no-fetch", "--accept-review-request", pending, status=4)
+    commit(f.control, "accept pinned review", "dwyanewang/rw-main-branches.txt")
+    result = f.prepare(*args, "--no-fetch")
+    lacks(result.stdout, "main:fetch-")
+    f.ready(main_after=f.upstream_main, rw_main_after=f.remote("rw-main"))
+    assert read(f.runs / "pinned", "main.snapshot") == snapshot
+    assert read(f.build, "base.txt") == "persistent feature\n"
+    assert read(f.build, "feature.txt") == "feature\n"
+    assert read(f.build, "upstream.txt") == "upstream\n"
+    assert not (f.build / "later.txt").exists()
+    ok(run(f.control, "git", "merge-base", "--is-ancestor", later, "rw-main"), 1)
+
+
+def pinned_refresh(f, _case):
+    checkout = f.parent / "main"
+    f.g("worktree", "add", checkout, "main")
+    args = ["--run-id", "refresh-pin"]
+    first = request(f.prepare(*args, status=3))
+    selected = f.advance("selected.txt", "selected\n")
+    latest = f.advance("later.txt", "later\n")
+    pending = request(f.prepare(*args, "--refresh-main", "--main-commit", selected.upper(), status=3))
+    assert first != pending
+    assert git(checkout, "rev-parse", "HEAD") == f.remote("main") == selected
+    assert f.g("rev-parse", "upstream/main") == latest
+    assert read(checkout, "selected.txt") == "selected\n" and not (checkout / "later.txt").exists()
+    directory = f.runs / "refresh-pin"
+    snapshot = read(directory, "main.snapshot")
+    has(snapshot, f"^{selected} [0-9]+$")
+    has(f.prepare(*args, "--main-commit", latest, status=1).stderr, "already has a snapshot")
+    has(f.prepare(*args, "--refresh-main", "--main-commit", f.upstream_main, status=1).stderr, "cannot fast-forward")
+    assert read(directory, "main.snapshot") == snapshot
+    assert git(checkout, "rev-parse", "HEAD") == f.remote("main") == selected
+    assert len(read(directory, "main.refreshes").splitlines()) == 2
+    has(f.prepare(*args, "--no-fetch", "--accept-review-request", first, status=1).stderr, "must equal current main")
+
+
+def invalid_pin(f, _case):
+    args = ["--run-id", "invalid-pin", "--main-commit"]
+    f.state.write_text("previous-state\n")
+    for bad in ["", "HEAD", "123456", "0" * 41, "main~1", "--all"]:
+        has(f.prepare(*args, bad, status=2).stderr, "hexadecimal commit ID")
+    has(f.prepare(*args, f.reviewed, "--main-commit", f.reviewed, status=2).stderr, "only be specified once")
+    has(f.prepare(*args, f.reviewed, "--no-fetch", status=2).stderr, "--no-fetch reuses")
+    assert f.state.read_text() == "previous-state\n" and not f.runs.exists()
+    # These two real Git blobs share a seven-digit SHA-1 prefix.
+    for value in ["20738", "37901"]:
+        blob = f.g("hash-object", "-w", write(f.parent, "blob", value))
+        assert blob.startswith("65ba8ca")
+    for value, reason in [("0" * 40, "not found"), ("65ba8ca", "ambiguous"), (blob, "not a commit"),
+                          (f.g("rev-parse", "feature/one"), "outside upstream/main")]:
+        has(f.prepare(*args, value, status=1).stderr, reason)
+    assert not (f.runs / "invalid-pin/main.snapshot").exists()
+    assert not f.state.exists() and not f.index.exists() and not f.log.exists()
+    for name in ["main", "rw-base", "rw-main"]:
+        assert f.g("rev-parse", name) == f.remote(name) == f.reviewed
+
+
+def origin_ahead(f, _case):
+    later = f.advance("later.txt", "already published\n")
+    git(f.updater, "push", f.origin, "main:main")
+    result = f.prepare("--run-id", "origin-ahead", "--main-commit", f.upstream_main, status=1)
+    has(result.stderr, "origin/main .* cannot fast-forward")
+    assert f.g("rev-parse", "main") == f.reviewed and f.remote("main") == later
+    assert not (f.runs / "origin-ahead/main.snapshot").exists() and not f.state.exists()
+
+
+CONTRACTS = [no_op, stamp, locked, recovery, recovery, recovery, recovery, invalid_request, record_review, invalid_request, semantic_review, frozen_request, missing_snapshot, missing_snapshot, ancestry, failed_readiness, pinned_review, pinned_refresh, invalid_pin, origin_ahead]
 if __name__ == "__main__":
     case = int(sys.argv[1])
     with sandbox("paseo-prepare-contract-") as parent:

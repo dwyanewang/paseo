@@ -20,6 +20,10 @@ const contracts = [
   "an empty snapshot fails with an actionable error and preserves request history",
   "a rebased overlay cannot smuggle later upstream into a frozen request; explicit refresh requires new review",
   "failed readiness keeps stage logs and the real exit code, but not a ready state or moved product refs",
+  "pins a short upstream commit through review and rebuild while retaining base and overlay changes",
+  "refreshes to an explicit full commit in a checked-out main worktree and protects the snapshot",
+  "rejects malformed, missing, ambiguous, non-commit and non-upstream pins without publishing",
+  "refuses to rewind origin/main before moving the local mirror",
 ];
 const harness = fileURLToPath(new URL("./test-support/prepare_contracts.py", import.meta.url));
 for (const [index, name] of contracts.entries()) {
