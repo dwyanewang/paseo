@@ -161,6 +161,39 @@ it("draws the tab switcher in the window bar, outside the workspace providers", 
   await expect.element(bar.getByTestId("workspace-tab-switcher-trigger")).toBeVisible();
 });
 
+it("closes the active file preview from the compact header", async () => {
+  await showPanel("showMobileAgent");
+  const close = vi
+    .spyOn(models.get(WORKSPACE)!.commands.tabs, "close")
+    .mockResolvedValue(undefined);
+  try {
+    await renderHeader({
+      paneTabs: {
+        ...PANE_TABS,
+        tabs: [
+          {
+            key: "preview",
+            tabId: "file-preview",
+            kind: "file",
+            target: { kind: "file", path: "/tmp/preview.png" },
+          },
+        ],
+        activeTabKey: "preview",
+      },
+    });
+    const button = page.getByTestId("workspace-file-tab-close");
+    await expect.element(button).toBeVisible();
+    // The harness header overlaps the window bar, as for the switcher tests below.
+    await act(async () => (button.element() as HTMLElement).click());
+    expect(close).toHaveBeenCalledWith("file-preview");
+
+    await renderHeader({ paneTabs: PANE_TABS });
+    await expect.element(button).not.toBeInTheDocument();
+  } finally {
+    close.mockRestore();
+  }
+});
+
 it("updates window actions on panel changes without rendering the header", async () => {
   const menu = page.getByTestId("workspace-header-menu-trigger");
   await showPanel("showMobileAgent");

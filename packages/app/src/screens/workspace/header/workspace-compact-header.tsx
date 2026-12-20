@@ -1,4 +1,8 @@
 import { memo, useCallback, useMemo, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
+import X from "lucide-react-native/icons/x";
+import { StyleSheet } from "react-native-unistyles";
+import { Button } from "@/components/ui/button";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { HostRefusalHeaderButton } from "@/hosts/host-refusal-sheet";
 import type { WorkspaceCompactHeaderTabs } from "@/screens/workspace/adaptive-workspace-chrome";
@@ -71,31 +75,43 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
 
   const subtitle = useHeaderProjectRow(fields);
   const hostNotice = useMemo(() => <HostRefusalHeaderButton serverId={serverId} />, [serverId]);
+  const activeFileTab = paneTabs?.tabs.find(
+    (tab) => tab.key === paneTabs.activeTabKey && tab.kind === "file",
+  );
   const tabSwitcher = useMemo(
     () =>
       paneTabs ? (
-        <MobileWorkspaceTabSwitcher
-          key={workspace.key}
-          paneId={paneTabs.actions.pane?.id}
-          tabs={paneTabs.tabs}
-          activeTabKey={paneTabs.activeTabKey}
-          workspace={workspace}
-          onSelectSwitcherTab={commands.tabs.reveal}
-          createTerminalDisabled={createTerminalDisabled}
-          onCreateDraftTab={commands.create.draft}
-          onCreateTerminal={commands.create.terminal}
-          onCopyResumeCommand={commands.copy.resumeCommand}
-          onCopyAgentId={commands.copy.agentId}
-          onCopyTerminalId={commands.copy.terminalId}
-          onReloadAgent={onReloadAgent}
-          onRenameTab={dialogs.openRenameTab}
-          onCloseTab={commands.tabs.close}
-          onCloseTabsAbove={paneTabs.actions.closeAbove}
-          onCloseTabsBelow={paneTabs.actions.closeBelow}
-          onCloseOtherTabs={paneTabs.actions.closeOthers}
-        />
+        <>
+          <MobileWorkspaceTabSwitcher
+            key={workspace.key}
+            paneId={paneTabs.actions.pane?.id}
+            tabs={paneTabs.tabs}
+            activeTabKey={paneTabs.activeTabKey}
+            workspace={workspace}
+            onSelectSwitcherTab={commands.tabs.reveal}
+            createTerminalDisabled={createTerminalDisabled}
+            onCreateDraftTab={commands.create.draft}
+            onCreateTerminal={commands.create.terminal}
+            onCopyResumeCommand={commands.copy.resumeCommand}
+            onCopyAgentId={commands.copy.agentId}
+            onCopyTerminalId={commands.copy.terminalId}
+            onReloadAgent={onReloadAgent}
+            onRenameTab={dialogs.openRenameTab}
+            onCloseTab={commands.tabs.close}
+            onCloseTabsAbove={paneTabs.actions.closeAbove}
+            onCloseTabsBelow={paneTabs.actions.closeBelow}
+            onCloseOtherTabs={paneTabs.actions.closeOthers}
+          />
+          {activeFileTab ? (
+            <MobileFileCloseButton
+              key={workspace.key}
+              tabId={activeFileTab.tabId}
+              onClose={commands.tabs.close}
+            />
+          ) : null}
+        </>
       ) : null,
-    [paneTabs, workspace, commands, dialogs, createTerminalDisabled, onReloadAgent],
+    [paneTabs, activeFileTab, workspace, commands, dialogs, createTerminalDisabled, onReloadAgent],
   );
   const showCreateBrowserTab = commands.create.isBrowserSupported();
   const menu = useMemo(
@@ -144,3 +160,36 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
     />
   );
 });
+
+function MobileFileCloseButton({
+  tabId,
+  onClose,
+}: {
+  tabId: string;
+  onClose: (tabId: string) => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const handlePress = useCallback(() => void onClose(tabId), [onClose, tabId]);
+  return (
+    <Button
+      variant="ghost"
+      size="md"
+      leftIcon={X}
+      style={styles.mobileFileCloseButton}
+      testID="workspace-file-tab-close"
+      accessibilityLabel={t("panels.file.closePreview")}
+      accessibilityHint={t("panels.file.closePreviewHint")}
+      onPress={handlePress}
+    />
+  );
+}
+
+const styles = StyleSheet.create((theme) => ({
+  mobileFileCloseButton: {
+    width: 44,
+    height: 44,
+    paddingHorizontal: 0,
+    paddingVertical: 0,
+    marginRight: theme.spacing[1],
+  },
+}));
