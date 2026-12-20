@@ -74,6 +74,11 @@ patch 等价和无文本冲突都不能代替语义结论。一个简单待审�
 所有项目完成后，以原新增/重映射参数加
 `--no-fetch --accept-review-request REQUEST` 接受。不要退回 main-only 接受。
 
+上游把调用点拆到新模块时，先在源分支合并冻结 main，把本地接线迁移到新的拥有者，
+再审查新的 head。只在旧冲突文件中保留上游实现会丢失本地接线；冲突恢复不得修改
+未列出的新模块。回源后需要更新清单或控制 HEAD 时，先中止尚未发布的子 operation，
+再中止父 lifecycle，仍沿用原 run-id 和 main 快照；已开始发布的 operation 只能恢复。
+
 另一分支要回源时，先用同一 run/no-fetch 的
 `--record-review-result REQUEST BRANCH keep|remove EVIDENCE` 记录已完成结论。
 证据非空、坐标精确匹配才复用；remove 仍需最终显式删除。记录成功不重建、不写 ready。
