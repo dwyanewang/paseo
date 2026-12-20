@@ -227,6 +227,26 @@ new file mode 100644
     stateFile: refresh.stateFile,
   });
 
+  for (const installed of [[example], [app], [example, app]]) {
+    const request = transition([example, app], [example, app], initial, current);
+    assertExit(run(request.root, "prepare", request));
+    reject(request.root, "verify", /installed package .* is missing/);
+    reject(request.root, "verify", /did not restore refreshed package/, {
+      stateFile: request.stateFile,
+    });
+    for (const entry of installed)
+      write(request.root, `${entry.nodeModulesPath}/value.txt`, "new\n");
+    assertExit(run(request.root, "verify"));
+    assertExit(run(request.root, "verify", { stateFile: request.stateFile }));
+    // A valid hoisted copy cannot hide an unpatched workspace-local copy.
+    if (installed.length === 2) {
+      write(request.root, `${app.nodeModulesPath}/value.txt`, "old\n");
+      reject(request.root, "verify", /is not applied to the installed dependency tree/, {
+        stateFile: request.stateFile,
+      });
+    }
+  }
+
   const escaped = transition([example], [example], initial, current);
   const outside = fixture([], {});
   write(outside, "example/keep.txt", "keep\n");

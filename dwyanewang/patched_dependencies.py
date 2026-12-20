@@ -203,22 +203,43 @@ def prepare(root, old_ref, new_ref, state_file):
 
 
 def verify(root, state_file):
-    _, assignments = inventory(root)
+    entries, assignments = inventory(root)
+
+    def alternative_installed(entry, allowed_paths=None):
+        # The registry can cover both hoisted and workspace-local copies of one package.
+        # npm may install either location, but every installed copy still needs verification.
+        package = posixpath.relpath(entry["nodeModulesPath"], entry["cwd"])
+        return any(
+            other["patchPrefix"] == entry["patchPrefix"]
+            and posixpath.relpath(other["nodeModulesPath"], other["cwd"]) == package
+            and (allowed_paths is None or other["nodeModulesPath"] in allowed_paths)
+            and installed_path(root, other["nodeModulesPath"]).exists()
+            for other in entries
+        )
+
     if state_file:
         state = json_value(Path(state_file).read_text())
         need(isinstance(state.get("requiredPackagePaths"), list), "refresh state is missing requiredPackagePaths")
         for package in set(state["requiredPackagePaths"]):
-            need(installed_path(root, package).exists(), f"npm install did not restore refreshed package {package}")
+            entry = next((entry for entry in entries if entry["nodeModulesPath"] == package), None)
+            need(installed_path(root, package).exists() or (entry and alternative_installed(entry, state["requiredPackagePaths"])), f"npm install did not restore refreshed package {package}")
+    verified = 0
     for entry in assignments:
-        need(installed_path(root, entry["nodeModulesPath"]).exists(), f"installed package for patches/{entry['patchFile']} is missing: {entry['nodeModulesPath']}")
+        if not installed_path(root, entry["nodeModulesPath"]).exists():
+            need(alternative_installed(entry), f"installed package for patches/{entry['patchFile']} is missing: {entry['nodeModulesPath']}")
+            continue
         patch, cwd = root / "patches" / entry["patchFile"], root / entry["cwd"]
-        git_result = command(cwd, "git", ["apply", "--reverse", "--check", patch], allow_failure=True)
+        # From a subdirectory, git apply silently skips paths outside that prefix.
+        # Run at the root and prepend the workspace to check its actual installed copy.
+        directory = ["--directory=" + entry["cwd"]] if entry["cwd"] != "." else []
+        git_result = command(root, "git", ["apply", "--reverse", "--check", *directory, patch], allow_failure=True)
         if git_result.returncode:
             result = command(cwd, "patch", ["--dry-run", "--reverse", "--batch", "-p1", "--input", patch], allow_failure=True)
             output = result.stdout + "\n" + result.stderr
             rejected = re.search(r"unreversed patch detected|ignoring -r|skipping patch|hunk .* failed|can't find file to patch|malformed patch", output, re.I)
             need(result.returncode == 0 and not rejected, f"patches/{entry['patchFile']} is not applied to the installed dependency tree; git apply reverse-check failed: {git_result.stdout}{git_result.stderr}; patch reverse dry-run failed: {output}")
-    print(f"Patch verification passed for {len(assignments)} installed patch application(s).")
+        verified += 1
+    print(f"Patch verification passed for {verified} installed patch application(s).")
 
 
 def check_install_log(file):
