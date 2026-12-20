@@ -1,6 +1,13 @@
-import { AppState } from "react-native";
+import { AppState, Platform } from "react-native";
+import { isFdroidBuild } from "@/constants/build-profile";
+import { resolveSupportsPushNotifications } from "./internal/capability";
 import { revokeSubscription, startSubscription } from "./internal/subscriptions";
 import type { RevokePushNotificationsInput, StartPushNotificationsInput } from "./internal/types";
+
+export const supportsPushNotifications = resolveSupportsPushNotifications(
+  Platform.OS,
+  isFdroidBuild,
+);
 
 function subscribeAppForeground(listener: () => void): () => void {
   let previousState = AppState.currentState;

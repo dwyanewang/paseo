@@ -468,4 +468,34 @@ describe("startSubscription push notification preferences sync", () => {
       warnSpy.mockRestore();
     }
   });
+
+  it("re-registers the push token when only hidePreviews changes", async () => {
+    const fake = createFakePushClient({
+      isConnected: true,
+      pushNotificationPreferences: true,
+    });
+    const { queryClient, settingsDeps } = makeSettingsEnv();
+
+    const stop = startSubscription({
+      client: fake.client,
+      serverId: "srv-test",
+      queryClient,
+      settingsDeps,
+      resolveToken: async () => "ExponentPushToken[device-1]",
+    });
+
+    await vi.waitFor(() => expect(fake.registrations).toHaveLength(1));
+
+    await saveAppSettings({
+      queryClient,
+      deps: settingsDeps,
+      updates: { notifications: { ...DEFAULT_NOTIFICATION_PREFERENCES, hidePreviews: true } },
+    });
+
+    expect(
+      fake.registrations.map((registration) => registration.preferences?.hidePreviews),
+    ).toEqual([false, true]);
+
+    stop();
+  });
 });

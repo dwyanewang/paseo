@@ -4,9 +4,10 @@ import {
 } from "./workspace-runtime-store/index.js";
 import { isSnapshotHydrated } from "./session/workspace-git-observer/active-workspace-policy.js";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, join, resolve as resolvePath } from "node:path";
+import { createGitFixture } from "../test-utils/git-fixture.js";
+import { createTempDirSync, removeTempDirSync } from "../test-utils/temp-dir.js";
 import pino from "pino";
 import { onTestFinished, afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createGiteaService, TeaCommandError } from "../services/gitea-service.js";
@@ -495,27 +496,7 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
   });
 
   test("attributes Git commands submitted by a workspace refresh", async () => {
-    const tempDir = realpathSync(mkdtempSync(join(tmpdir(), "workspace-git-provenance-")));
-    const repoDir = join(tempDir, "repo");
-    mkdirSync(repoDir, { recursive: true });
-    execFileSync("git", ["init", "-b", "main"], { cwd: repoDir, stdio: "pipe" });
-    writeFileSync(join(repoDir, "tracked.txt"), "tracked\n");
-    execFileSync("git", ["add", "tracked.txt"], { cwd: repoDir, stdio: "pipe" });
-    execFileSync(
-      "git",
-      [
-        "-c",
-        "commit.gpgsign=false",
-        "-c",
-        "user.name=Paseo Test",
-        "-c",
-        "user.email=paseo@example.test",
-        "commit",
-        "-m",
-        "initial",
-      ],
-      { cwd: repoDir, stdio: "pipe" },
-    );
+    const { dir: repoDir } = await createGitFixture();
     snapshotGitCommandRuntimeMetrics();
     const service = createService({
       getCheckoutSnapshotFacts: getCheckoutSnapshotFactsUncached as never,
@@ -536,7 +517,6 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
       ]);
     } finally {
       service.dispose();
-      rmSync(tempDir, { recursive: true, force: true });
     }
   });
 
@@ -564,7 +544,7 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
   test("getSnapshot reports an unresolved self-hosted remote as neutral unauthenticated", async () => {
     vi.useRealTimers();
     const previousPath = process.env.PATH;
-    const emptyPathDir = mkdtempSync(join(tmpdir(), "workspace-git-no-forge-cli-"));
+    const emptyPathDir = createTempDirSync("workspace-git-no-forge-cli-");
     process.env.PATH = emptyPathDir;
     const remoteUrl = "https://git.internal/acme/repo.git";
     const getPullRequestStatus = vi.fn(async () => createPullRequestStatusResult());
@@ -600,7 +580,6 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
       } else {
         process.env.PATH = previousPath;
       }
-      rmSync(emptyPathDir, { recursive: true, force: true });
     }
   });
 
@@ -2118,7 +2097,7 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
   });
 
   function worktreeFixture() {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "worktree-cache-")));
+    const root = createTempDirSync("worktree-cache-");
     const reads: string[] = [];
     const service = new WorkspaceGitServiceImpl({
       logger: pino({ enabled: false }),
@@ -2132,7 +2111,6 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
     });
     onTestFinished(async () => {
       await service.dispose();
-      rmSync(root, { recursive: true, force: true });
     });
     function repository(name: string) {
       const repo = join(root, name);
@@ -2152,7 +2130,7 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
     expect(reads).toHaveLength(2);
     await service.listWorktrees(repo);
     expect(reads).toHaveLength(2);
-    rmdirSync(child);
+    removeTempDirSync(child);
     await service.listWorktrees(repo);
     expect(reads).toHaveLength(3);
   });
@@ -2193,7 +2171,7 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
   });
 
   test("listWorktrees shares one repo-root scoped read across sibling workspace cwds", async () => {
-    const tempDir = realpathSync(mkdtempSync(join(tmpdir(), "workspace-git-service-")));
+    const tempDir = createTempDirSync("workspace-git-service-");
     const repoDir = join(tempDir, "repo");
     const nestedWorkspaceDir = join(repoDir, "packages", "app");
     mkdirSync(nestedWorkspaceDir, { recursive: true });
@@ -2227,7 +2205,6 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
       });
     } finally {
       service.dispose();
-      rmSync(tempDir, { recursive: true, force: true });
     }
   });
 
@@ -2354,24 +2331,14 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
   });
 
   test("getCheckoutDiff returns real staged and unstaged changes from a temp git repo", async () => {
-    const tempDir = realpathSync(mkdtempSync(join(tmpdir(), "workspace-git-service-diff-")));
-    const repoDir = join(tempDir, "repo");
-    mkdirSync(repoDir, { recursive: true });
-    execFileSync("git", ["init", "-b", "main"], { cwd: repoDir, stdio: "pipe" });
-    execFileSync("git", ["config", "user.email", "test@test.com"], {
-      cwd: repoDir,
-      stdio: "pipe",
-    });
-    execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir, stdio: "pipe" });
+    const repo = await createGitFixture();
+    const repoDir = repo.dir;
     writeFileSync(join(repoDir, "tracked.txt"), "before\n");
-    execFileSync("git", ["add", "tracked.txt"], { cwd: repoDir, stdio: "pipe" });
-    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "initial"], {
-      cwd: repoDir,
-      stdio: "pipe",
-    });
+    await repo.git(["add", "tracked.txt"]);
+    await repo.git(["commit", "-m", "add tracked file"]);
     writeFileSync(join(repoDir, "tracked.txt"), "before\nafter\n");
     writeFileSync(join(repoDir, "staged.txt"), "staged\n");
-    execFileSync("git", ["add", "staged.txt"], { cwd: repoDir, stdio: "pipe" });
+    await repo.git(["add", "staged.txt"]);
 
     const service = createService({
       getCheckoutDiff: getCheckoutDiffUncached as never,
@@ -2391,7 +2358,6 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
       ]);
     } finally {
       service.dispose();
-      rmSync(tempDir, { recursive: true, force: true });
     }
   });
 
@@ -2502,7 +2468,7 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
   });
 
   test("working tree observation prunes ignored trees but retains trees with tracked files", async () => {
-    const tempDir = realpathSync(mkdtempSync(join(tmpdir(), "workspace-git-service-ignored-")));
+    const tempDir = createTempDirSync("workspace-git-service-ignored-");
     const repoDir = join(tempDir, "repo");
     mkdirSync(join(repoDir, "ignored", "deep"), { recursive: true });
     mkdirSync(join(repoDir, "mixed"), { recursive: true });
@@ -2539,7 +2505,6 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
       subscription.unsubscribe();
     } finally {
       service.dispose();
-      rmSync(tempDir, { recursive: true, force: true });
     }
   });
 
@@ -2944,7 +2909,7 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
 
   test("upgrading and downgrading between registerWorkspace and observeForge preserves the PR poll without teardown or duplication", async () => {
     vi.useRealTimers();
-    const tempDir = realpathSync(mkdtempSync(join(tmpdir(), "paseo-forge-observe-")));
+    const tempDir = createTempDirSync("paseo-forge-observe-");
     const gitDir = join(tempDir, ".git");
     mkdirSync(gitDir);
     const pollUnsubscribe = vi.fn();
@@ -3010,7 +2975,6 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
       fullSub2.unsubscribe();
     } finally {
       await service.dispose();
-      rmSync(tempDir, { recursive: true, force: true });
     }
   });
 
