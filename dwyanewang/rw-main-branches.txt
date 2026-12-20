@@ -2,4 +2,4 @@
 # sync-rw-main-branches.sh removes merged PRs; new entries are explicit only.
 # Each entry records the main/head pair last semantically reviewed.
 
-feat/plugin-host-infrastructure # Temporary personal overlay # reviewed-main:25a22d9d990d20294f2bacbd7a82db90339df562 # reviewed-head:46048f86de19ad11c68c0cff8e6f7be82451d593
+feat/plugin-host-infrastructure # Temporary personal overlay # reviewed-main:370ec49b59c8a6bc0d8a63af7aec632dffa8a1da # reviewed-head:46048f86de19ad11c68c0cff8e6f7be82451d593
