@@ -6,6 +6,13 @@ export type {
   UsageDetail,
 } from "./usage.js";
 export type {
+  PluginAccessAuthMethod,
+  PluginAccessRequirement,
+  PluginAccessSessionCloseReason,
+  PluginAccount,
+  PluginCallOrigin,
+} from "./access.js";
+export type {
   PluginHandlerContext,
   PluginServerContext,
   PluginServerContribution,
@@ -20,6 +27,8 @@ export type {
   PluginHookPayload,
   PluginHookResult,
   PluginHookContext,
+  PluginHookChecks,
+  PluginArchiveWarning,
   PluginHookWorkspace,
   PluginHookWorktree,
   PluginWorktreeCreateRequest,
@@ -66,3 +75,18 @@ export type {
   PluginWorktreeRestoreResult,
   WorktreeManagerRegistration,
 } from "./worktree.js";
+
+export type {
+  CredentialType,
+  CredentialResult,
+  AuthProblem,
+  AuthStatus,
+  AuthAction,
+  AuthStep,
+  AuthContext,
+  AuthFlowContext,
+  AuthenticationSource,
+  PluginAuthentication,
+} from "./authentication.js";
+
+export { AuthenticationError } from "./authentication.js";
