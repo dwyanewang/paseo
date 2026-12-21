@@ -2478,6 +2478,7 @@ export const ptBR: TranslationResources = {
       pairLink: "Colar link de convite",
       scanQr: "Escanear código QR",
       checkForUpdates: "Verificar atualizações",
+      openSignIn: "Entrar",
     },
     passwordSheet: {
       title: "Senha para {{hostName}}",
