@@ -83,7 +83,6 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
       paneTabs ? (
         <>
           <MobileWorkspaceTabSwitcher
-            key={workspace.key}
             paneId={paneTabs.actions.pane?.id}
             tabs={paneTabs.tabs}
             activeTabKey={paneTabs.activeTabKey}
@@ -103,11 +102,7 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
             onCloseOtherTabs={paneTabs.actions.closeOthers}
           />
           {activeFileTab ? (
-            <MobileFileCloseButton
-              key={workspace.key}
-              tabId={activeFileTab.tabId}
-              onClose={commands.tabs.close}
-            />
+            <MobileFileCloseButton tabId={activeFileTab.tabId} onClose={commands.tabs.close} />
           ) : null}
         </>
       ) : null,
@@ -117,7 +112,6 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
   const menu = useMemo(
     () => (
       <WorkspaceHeaderMenuMobile
-        key={workspace.key}
         {...menuActions}
         pane={paneTabs?.actions.pane}
         onExitFocusMode={isFocusModeEnabled ? toggleFocusMode : undefined}

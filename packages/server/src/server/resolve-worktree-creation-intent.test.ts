@@ -8,7 +8,6 @@ import {
   resolveWorktreeCreationIntent,
   type ResolveWorktreeCreationIntentDeps,
   UnsupportedForgeCheckoutTargetError,
-  worktreeUntrustedSource,
 } from "./resolve-worktree-creation-intent.js";
 
 interface GitHubHeadRefLookup {
@@ -73,6 +72,7 @@ function createResolverHarness(overrides?: {
       headRepositorySshUrl: null,
       headRepositoryUrl: null,
       isCrossRepository: false,
+      headTrust: { trusted: true },
     }),
     getCurrentPullRequestStatus: async () => null,
     createPullRequest: async () => ({
@@ -214,6 +214,7 @@ describe("resolveWorktreeCreationIntent", () => {
       headRepositorySshUrl: "git@github.com:getpaseo/paseo.git",
       headRepositoryUrl: "https://github.com/getpaseo/paseo",
       isCrossRepository: false,
+      headTrust: { trusted: true },
     });
 
     await expect(
@@ -240,6 +241,7 @@ describe("resolveWorktreeCreationIntent", () => {
       headRepositorySshUrl: null,
       headRepositoryUrl: null,
       isCrossRepository: false,
+      headTrust: { trusted: true },
       headRefKind: "pull-ref",
     });
 
@@ -262,6 +264,7 @@ describe("resolveWorktreeCreationIntent", () => {
       headRepositorySshUrl: "git@github.com:therainisme/paseo.git",
       headRepositoryUrl: "https://github.com/therainisme/paseo",
       isCrossRepository: true,
+      headTrust: { trusted: false, headRepository: "therainisme/paseo" },
     });
 
     await expect(
@@ -275,6 +278,12 @@ describe("resolveWorktreeCreationIntent", () => {
       checkoutRefs: [{ remoteName: "origin", remoteRef: "refs/pull/526/head" }],
       headRepositoryOwner: "therainisme",
       headRepository: "therainisme/paseo",
+      untrustedSource: {
+        kind: "change_request",
+        forge: "github",
+        number: 526,
+        headRepository: "therainisme/paseo",
+      },
       localBranchName: "therainisme/main",
       pushRemoteUrl: "git@github.com:therainisme/paseo.git",
     });
@@ -291,6 +300,7 @@ describe("resolveWorktreeCreationIntent", () => {
       headRepositorySshUrl: null,
       headRepositoryUrl: null,
       isCrossRepository: true,
+      headTrust: { trusted: false, headRepository: "unknown repository" },
     });
 
     const intent = await resolveWorktreeCreationIntent(
@@ -337,6 +347,7 @@ describe("resolveWorktreeCreationIntent", () => {
           headRepositorySshUrl: null,
           headRepositoryUrl: null,
           isCrossRepository: false,
+          headTrust: { trusted: true },
         }),
       },
     });
@@ -368,6 +379,7 @@ describe("resolveWorktreeCreationIntent", () => {
           headRepositoryUrl: null,
           checkoutRefs: [{ remoteName: "origin", remoteRef: "refs/merge-requests/7/head" }],
           isCrossRepository: true,
+          headTrust: { trusted: false, headRepository: "unknown repository" },
         }),
       },
     });
@@ -380,6 +392,12 @@ describe("resolveWorktreeCreationIntent", () => {
       changeRequestNumber: 7,
       headRef: "feature/mr-source",
       headRepository: "unknown repository",
+      untrustedSource: {
+        kind: "change_request",
+        forge: "gitlab",
+        number: 7,
+        headRepository: "unknown repository",
+      },
       baseRefName: "main",
       checkoutRefs: [{ remoteName: "origin", remoteRef: "refs/merge-requests/7/head" }],
     });
@@ -404,6 +422,7 @@ describe("resolveWorktreeCreationIntent", () => {
           headRepositorySshUrl: null,
           headRepositoryUrl: null,
           isCrossRepository: false,
+          headTrust: { trusted: true },
           headRefKind: "pull-ref",
         }),
       },
@@ -438,6 +457,7 @@ describe("resolveWorktreeCreationIntent", () => {
           headRepositorySshUrl: "git@gitea.test:contributor/repo.git",
           headRepositoryUrl: "https://gitea.test/contributor/repo",
           isCrossRepository: true,
+          headTrust: { trusted: false, headRepository: "contributor/repo" },
           headRefKind: "pull-ref",
         }),
       },
@@ -471,6 +491,7 @@ describe("resolveWorktreeCreationIntent", () => {
           headRepositorySshUrl: null,
           headRepositoryUrl: null,
           isCrossRepository: true,
+          headTrust: { trusted: false, headRepository: "unknown repository" },
           headRefKind: "pull-ref",
         }),
       },
@@ -497,6 +518,7 @@ describe("resolveWorktreeCreationIntent", () => {
           headRepositorySshUrl: null,
           headRepositoryUrl: null,
           isCrossRepository: true,
+          headTrust: { trusted: false, headRepository: "unknown repository" },
         }),
       },
     });
@@ -527,38 +549,5 @@ describe("resolveWorktreeCreationIntent", () => {
     await expect(
       resolveWorktreeCreationIntent({ action: "checkout" }, repoRoot, deps),
     ).rejects.toBeInstanceOf(MissingCheckoutTargetError);
-  });
-
-  test("preserves untrustedSource attached to checkout-branch and branch-off intents", () => {
-    const forkSource = {
-      kind: "change_request" as const,
-      forge: "github",
-      number: 526,
-      headRepository: "therainisme/paseo",
-    };
-
-    expect(
-      worktreeUntrustedSource({
-        kind: "checkout-branch",
-        branchName: "therainisme/main",
-        untrustedSource: forkSource,
-      }),
-    ).toEqual(forkSource);
-
-    expect(
-      worktreeUntrustedSource({
-        kind: "branch-off",
-        baseBranch: "refs/heads/therainisme/main",
-        branchName: "followup",
-        untrustedSource: forkSource,
-      }),
-    ).toEqual(forkSource);
-
-    expect(
-      worktreeUntrustedSource({
-        kind: "checkout-branch",
-        branchName: "main",
-      }),
-    ).toBeUndefined();
   });
 });
