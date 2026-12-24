@@ -4,6 +4,7 @@ import path from "node:path";
 import { stat, rm } from "node:fs/promises";
 import type pino from "pino";
 import type { ProviderInstallation, ProviderRegistration } from "@getpaseo/plugin/server/provider";
+import { normalizeHost } from "@getpaseo/protocol/git-remote";
 import type { HostedProviderRegistration } from "../agent/plugin-provider.js";
 import {
   PluginIdSchema,
@@ -20,11 +21,17 @@ import {
 import { parsePluginSourceReference } from "@getpaseo/protocol/plugin-source-reference";
 import { assertPluginCompatibility } from "@getpaseo/protocol/plugin-requirements";
 import { BUILTIN_PROVIDER_IDS } from "@getpaseo/protocol/provider-manifest";
+import type {
+  PluginForgeServerProviderDescriptor,
+  PluginForgeServiceMethod,
+} from "@getpaseo/plugin/server";
 import type { DaemonConfigStore } from "../daemon-config-store.js";
 import { type ManagedPluginCandidate, ManagedPluginSources } from "./managed-source.js";
+import { createDefaultForgeRegistry, type ForgeRegistry } from "../../services/forge-registry.js";
 import { readPluginManifest } from "./manifest.js";
 import { expandTilde } from "../../utils/path.js";
 import { runPluginBuild } from "./preparation.js";
+import { createPluginForgeServiceProxy } from "./forge-service-proxy.js";
 import {
   PluginRuntime,
   type PluginRpcCaller,
@@ -75,8 +82,15 @@ interface PluginRuntimePort {
   removeWorktree?: PluginWorktreeManagerRuntime["removeWorktree"];
   restoreWorktree?: PluginWorktreeManagerRuntime["restoreWorktree"];
   catalog: PluginRuntime["catalog"];
+  forgeProviders?(pluginId: string): readonly PluginForgeServerProviderDescriptor[];
   invokeWithPermissions: PluginRuntime["invokeWithPermissions"];
   startSubscription: PluginRuntime["startSubscription"];
+  invokeForge?(
+    pluginId: string,
+    providerId: string,
+    method: PluginForgeServiceMethod | "probeHost",
+    input: unknown,
+  ): Promise<unknown>;
   getLogs(pluginId: string): PluginLogEntry[];
   clearLogs(pluginId: string): void;
   getProviderRegistrations?(pluginId: string): readonly PluginProviderMetadata[];
@@ -102,7 +116,7 @@ interface PluginRuntimePort {
     publishTurn?: Promise<unknown>,
   ): Promise<void>;
   startBuiltinPlugin?(plugin: BuiltinPlugin, publishTurn: Promise<unknown>): Promise<void>;
-  stopPluginById(pluginId: string): Promise<boolean>;
+  stopPluginById(pluginId: string, tunnelCleanup?: Promise<void>): Promise<boolean>;
   stopAll(): Promise<void>;
   subscribe(listener: (pluginId: string, error?: string) => void): () => void;
   subscribeUnexpectedExit?(listener: (pluginId: string, reason: string) => void): () => void;
@@ -127,6 +141,7 @@ interface PluginServiceDependencies {
   managedSources?: ManagedPluginSources;
   builtinPlugins?: BuiltinPluginLoader;
   onRequiredPluginFailure?: (failure: { pluginId: string; reason: string }) => void;
+  forgeRegistry?: ForgeRegistry;
 }
 
 function resolvePluginStatus(input: {
@@ -154,6 +169,8 @@ export class PluginService {
   private readonly restarts = new Set<Promise<void>>();
   /** Restarts of required plugins in progress; pre-launch hooks wait so launches never skip a required plugin. */
   private readonly requiredRestarts = new Set<Promise<void>>();
+  private readonly forgeRegistry: ForgeRegistry;
+  private readonly forgeProviderUnregisters = new Map<string, Array<() => void>>();
   private readonly listeners = new Set<(pluginId: string) => void>();
   private readonly providers = new Map<string, HostedProviderRegistration>();
   private readonly usageSources: UsageSourceRegistry;
@@ -213,10 +230,12 @@ export class PluginService {
     this.managedSources = dependencies.managedSources ?? null;
     this.builtinPlugins = dependencies.builtinPlugins ?? new BuiltinPluginLoader(undefined, []);
     this.builtinPluginIds = this.builtinPlugins.ids;
+    this.forgeRegistry = dependencies.forgeRegistry ?? createDefaultForgeRegistry();
     this.runtime.subscribe((pluginId, error) => {
       this.removeProviderRegistrations(pluginId);
       this.removeUsageSources(pluginId);
       void this.removeTunnelProviders(pluginId);
+      this.unregisterPluginForgeProviders(pluginId);
       if (error) this.errors.set(pluginId, error);
       this.notify(pluginId);
     });
@@ -738,7 +757,9 @@ export class PluginService {
       this.errors.delete(pluginId);
       await this.restart(
         async () => {
-          await this.stopPlugin(pluginId);
+          const stopping = this.stopPlugin(pluginId);
+          this.notify(pluginId);
+          await stopping;
           try {
             await this.startExplicit(pluginId, source.path);
           } catch (error) {
@@ -856,11 +877,11 @@ export class PluginService {
       if (this.pendingOperations.get(pluginId) === operation)
         this.pendingOperations.delete(pluginId);
     }
+    this.errors.delete(pluginId);
     const stopping = this.stopPlugin(pluginId);
+    this.notify(pluginId);
     return this.enqueue(async () => {
       await stopping;
-      this.errors.delete(pluginId);
-      this.notify(pluginId);
       return this.requireItem(pluginId);
     });
   }
@@ -876,6 +897,8 @@ export class PluginService {
         this.pendingOperations.delete(pluginId);
     }
     const stopping = this.stopPlugin(pluginId);
+    this.errors.delete(pluginId);
+    this.notify(pluginId);
     await this.enqueue(async () => {
       await stopping;
       this.runtime.clearLogs(pluginId);
@@ -1060,11 +1083,13 @@ export class PluginService {
       await this.publishProviderRegistrations(pluginId, pluginDirectory, announceProviders);
       this.publishUsageSources(pluginId);
       this.publishTunnelProviders(pluginId);
+      this.registerPluginForgeProviders(pluginId);
     } catch (error) {
       try {
         this.removeProviderRegistrations(pluginId, announceProviders);
         this.removeUsageSources(pluginId);
         await this.removeTunnelProviders(pluginId);
+        this.unregisterPluginForgeProviders(pluginId);
       } finally {
         await this.runtime.stopPluginById(pluginId);
       }
@@ -1075,8 +1100,8 @@ export class PluginService {
   private async stopPlugin(pluginId: string): Promise<boolean> {
     this.removeProviderRegistrations(pluginId);
     this.removeUsageSources(pluginId);
-    await this.removeTunnelProviders(pluginId);
-    return this.runtime.stopPluginById(pluginId);
+    this.unregisterPluginForgeProviders(pluginId);
+    return this.runtime.stopPluginById(pluginId, this.removeTunnelProviders(pluginId));
   }
 
   private async stopConfiguredPlugins(): Promise<void> {
@@ -1096,6 +1121,9 @@ export class PluginService {
         this.removeTunnelProviders(pluginId),
       ),
     );
+    for (const pluginId of this.forgeProviderUnregisters.keys()) {
+      this.unregisterPluginForgeProviders(pluginId);
+    }
     await this.runtime.stopAll();
   }
 
@@ -1507,6 +1535,54 @@ export class PluginService {
   private requireManagedSources(): ManagedPluginSources {
     if (!this.managedSources) throw new Error("Plugin source management is unavailable");
     return this.managedSources;
+  }
+
+  private registerPluginForgeProviders(pluginId: string): void {
+    const descriptors = this.runtime.forgeProviders?.(pluginId) ?? [];
+    if (descriptors.length === 0) return;
+    const invoker = this.runtime.invokeForge;
+    if (!invoker) throw new Error(`Plugin runtime does not support Forge providers: ${pluginId}`);
+    const unregisters: Array<() => void> = [];
+    try {
+      for (const descriptor of descriptors) {
+        const { definition } = descriptor;
+        const proxy = createPluginForgeServiceProxy({
+          pluginId,
+          descriptor,
+          invoker: { invokeForge: invoker.bind(this.runtime) },
+          logger: this.logger,
+        });
+        const cloudHosts = new Set(
+          (definition.cloudHosts ?? []).map(normalizeHost).filter(Boolean),
+        );
+        unregisters.push(
+          this.forgeRegistry.register(definition.id, {
+            createService: () => proxy.service,
+            definition: {
+              ...definition,
+              iconKind: "git",
+              signIn: definition.signIn ? { ...definition.signIn } : null,
+              cloudHosts: definition.cloudHosts ? [...definition.cloudHosts] : undefined,
+            },
+            ...(cloudHosts.size > 0
+              ? { matchesHost: (host: string) => cloudHosts.has(normalizeHost(host)) }
+              : {}),
+            ...(proxy.probeHost ? { probeHost: proxy.probeHost } : {}),
+          }),
+        );
+      }
+    } catch (error) {
+      for (const unregister of unregisters.toReversed()) unregister();
+      throw error;
+    }
+    this.forgeProviderUnregisters.set(pluginId, unregisters);
+  }
+
+  private unregisterPluginForgeProviders(pluginId: string): void {
+    const unregisters = this.forgeProviderUnregisters.get(pluginId);
+    if (!unregisters) return;
+    this.forgeProviderUnregisters.delete(pluginId);
+    for (const unregister of unregisters.toReversed()) unregister();
   }
 
   private requireSource(pluginId: string): PluginSource {

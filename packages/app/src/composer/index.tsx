@@ -204,6 +204,7 @@ import { useForgeSearchQuery } from "@/git/use-forge-search-query";
 import { useCheckoutStatusQuery } from "@/git/use-status-query";
 import { useCheckoutPrStatusQuery } from "@/git/use-pr-status-query";
 import { getForgePresentation } from "@/git/forge";
+import { type ClientForgeHostSnapshot, useClientForgeHost } from "@/git/client-forge-registry";
 import { ForgeBrandIcon } from "@/git/forge-icon";
 import { useComposerForgeAutoAttach } from "./forge-auto-attach";
 import { readClipboardImage } from "./clipboard-image";
@@ -413,6 +414,7 @@ interface RenderAttachmentTrayArgs {
   isComposerLocked: boolean;
   handleOpenAttachment: (attachment: ComposerAttachment) => void;
   handleRemoveAttachment: (index: number) => void;
+  clientForgeHost: ClientForgeHostSnapshot;
   labels: {
     openImage: string;
     removeImage: string;
@@ -430,6 +432,7 @@ function renderAttachmentTray(args: RenderAttachmentTrayArgs): ReactElement | nu
     isComposerLocked,
     handleOpenAttachment,
     handleRemoveAttachment,
+    clientForgeHost,
     labels,
   } = args;
   if (selectedAttachments.length === 0 && pendingFiles.length === 0) return null;
@@ -442,6 +445,7 @@ function renderAttachmentTray(args: RenderAttachmentTrayArgs): ReactElement | nu
       isComposerLocked={isComposerLocked}
       onOpen={handleOpenAttachment}
       onRemove={handleRemoveAttachment}
+      clientForgeHost={clientForgeHost}
       labels={labels}
     />
   );
@@ -968,6 +972,7 @@ function ComposerContentImpl({
   submitLabel,
   placeholder,
 }: ComposerContentProps) {
+  const clientForgeHost = useClientForgeHost(serverId);
   const mode = resolveComposerInputMode(inputMode);
   const { t } = useTranslation();
   // The composer stays mounted while its agent changes, so whatever it holds for one agent is
@@ -1085,6 +1090,7 @@ function ComposerContentImpl({
       // A mode without attachments sends text as written, so links stay text.
       enabled: mode.showAttachments,
       remoteUrl: resolveCheckoutRemoteUrl(checkoutStatusQuery.status),
+      clientForgeHost,
       attachments,
       client,
       isConnected,
@@ -1098,6 +1104,7 @@ function ComposerContentImpl({
     [
       mode.showAttachments,
       checkoutStatusQuery.status,
+      clientForgeHost,
       attachments,
       client,
       isConnected,
@@ -2075,7 +2082,10 @@ function ComposerContentImpl({
     cwd,
     enabled: isConnected && cwd.trim().length > 0 && (isGithubPickerOpen || hasGithubAttachment),
   });
-  const forgePresentation = useMemo(() => getForgePresentation(forge), [forge]);
+  const forgePresentation = useMemo(
+    () => getForgePresentation(forge, clientForgeHost),
+    [clientForgeHost, forge],
+  );
 
   const githubSearchQueryTrimmed = githubSearchQuery.trim();
   const githubSearchResultsQuery = useForgeSearchQuery({
@@ -2119,7 +2129,7 @@ function ComposerContentImpl({
         label: t("composer.attachments.addIssueOrPr", {
           context: forgePresentation.changeRequestContext,
         }),
-        icon: renderForgeAttachmentIcon(forgePresentation.icon),
+        icon: renderForgeAttachmentIcon(forgePresentation.icon, clientForgeHost),
         onSelect: () => {
           setIsGithubPickerOpen(true);
         },
@@ -2136,6 +2146,7 @@ function ComposerContentImpl({
     );
     return items;
   }, [
+    clientForgeHost,
     forgePresentation,
     handlePasteImage,
     handlePickFile,
@@ -2255,6 +2266,7 @@ function ComposerContentImpl({
         isComposerLocked,
         handleOpenAttachment,
         handleRemoveAttachment,
+        clientForgeHost,
         labels: {
           openImage: t("composer.attachments.openImage"),
           removeImage: t("composer.attachments.removeImage"),
@@ -2266,6 +2278,7 @@ function ComposerContentImpl({
         },
       }),
     [
+      clientForgeHost,
       handleOpenAttachment,
       handleRemoveAttachment,
       isComposerLocked,
@@ -2534,6 +2547,7 @@ function ComposerContentImpl({
                 {/* MessageInput handles everything: text, dictation, attachments, all buttons */}
                 {messageInputNode}
                 <ComposerGithubPicker
+                  clientForgeHost={clientForgeHost}
                   items={githubSearchItems}
                   searchQuery={githubSearchQuery}
                   searchPending={
@@ -2708,9 +2722,17 @@ const ThemedClipboardPaste = withUnistyles(ClipboardPaste);
 const iconForegroundMapping = (theme: Theme) => ({ color: theme.colors.foreground });
 const iconForegroundMutedMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
-function renderForgeAttachmentIcon(icon: string): ReactElement {
+function renderForgeAttachmentIcon(
+  icon: string,
+  clientForgeHost: ClientForgeHostSnapshot,
+): ReactElement {
   return (
-    <ForgeBrandIcon iconKind={icon} size={ICON_SIZE.md} uniProps={iconForegroundMutedMapping} />
+    <ForgeBrandIcon
+      iconKind={icon}
+      size={ICON_SIZE.md}
+      uniProps={iconForegroundMutedMapping}
+      host={clientForgeHost}
+    />
   );
 }
 

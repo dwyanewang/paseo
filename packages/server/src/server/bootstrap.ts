@@ -114,7 +114,7 @@ import { VoiceAssistantWebSocketServer, isDaemonOriginAllowed } from "./websocke
 import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
 import { createWorkspaceLabelService } from "./workspace-labels/index.js";
 import { createChangeRequestRouter } from "../services/change-request-router.js";
-import { createForgeService } from "../services/forge-registry.js";
+import { createDefaultForgeRegistry } from "../services/forge-registry.js";
 import { createForgeResolver } from "../services/forge-resolver.js";
 import { createGitHubService } from "../services/github-service.js";
 import { createPaseoWorktree as createRegisteredPaseoWorktree } from "./paseo-worktree-service.js";
@@ -781,6 +781,7 @@ async function assemblePaseoDaemon({
   const browserToolsPolicy = new DaemonConfigBrowserToolsPolicy(daemonConfigStore);
   const browserToolsBroker = new BrowserToolsBroker({});
   const tunnelManager = new TunnelManager({ logger });
+  const forgeRegistry = createDefaultForgeRegistry();
   const pluginRuntime: PluginService = new PluginService(logger, daemonConfigStore, daemonVersion, {
     tunnelManager,
     authenticationOptions: dependencies.authenticationOptions,
@@ -814,6 +815,7 @@ async function assemblePaseoDaemon({
         logger.error({ err: stopError }, "Failed to stop daemon after required plugin failure");
       });
     },
+    forgeRegistry,
   });
 
   const serverId = getOrCreateServerId(config.paseoHome, { logger });
@@ -1203,12 +1205,14 @@ async function assemblePaseoDaemon({
   });
   const github = createGitHubService();
   const forgeResolver = createForgeResolver({
-    createService: (forge) => (forge === "github" ? github : createForgeService(forge)),
+    registry: forgeRegistry,
+    createService: (forge) => (forge === "github" ? github : forgeRegistry.create(forge)),
   });
   const workspaceGitService = new WorkspaceGitServiceImpl({
     logger,
     paseoHome: config.paseoHome,
     worktreesRoot: config.worktreesRoot,
+    forgeRegistry,
     deps: {
       forgeResolver,
     },
@@ -1304,6 +1308,7 @@ async function assemblePaseoDaemon({
         createRealpathAwarePathMatcher(workspace.cwd)(cwd)
       );
     },
+    forgeDefinitionLookup: (forge) => forgeRegistry.definitionOrNeutral(forge),
     logger,
   });
   const agentProjector = new AgentProjector({
@@ -1525,6 +1530,7 @@ async function assemblePaseoDaemon({
     emitWorkspaceUpdateForWorkspaceId: async (workspaceId) => {
       await emitWorkspaceUpdatesExternal([workspaceId]);
     },
+    forgeDefinitionLookup: (forge) => forgeRegistry.definitionOrNeutral(forge),
     logger,
   });
 
