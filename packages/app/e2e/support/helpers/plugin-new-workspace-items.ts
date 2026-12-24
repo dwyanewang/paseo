@@ -7,6 +7,7 @@ import {
   archiveWorkspaceFromDaemon,
   assertNewWorkspaceSidebarAndHeader,
   connectNewWorkspaceDaemonClient,
+  // workspace-modes replaces the isolation selector with mode selection.
   expectWorkspaceModeSelected,
   openNewWorkspaceComposer,
   openProjectViaDaemon,
