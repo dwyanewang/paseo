@@ -7,7 +7,8 @@ import {
   archiveWorkspaceFromDaemon,
   assertNewWorkspaceSidebarAndHeader,
   connectNewWorkspaceDaemonClient,
-  expectWorkspaceIsolationSelected,
+  // workspace-modes replaces the isolation selector with mode selection.
+  expectWorkspaceModeSelected,
   openNewWorkspaceComposer,
   openProjectViaDaemon,
   submitNewWorkspacePrompt,
@@ -163,8 +164,8 @@ export async function withNewWorkspaceIssuesExample(
         await run({
           chooseWorktree: () =>
             test.step("choose a new worktree", async () => {
-              await page.getByTestId("workspace-create-isolation-trigger").click();
-              await page.getByTestId("workspace-create-isolation-worktree").click();
+              await page.getByTestId("workspace-create-mode-trigger").click();
+              await page.getByTestId("workspace-create-mode-branch-off").click();
             }),
           chooseIssue: (label) =>
             test.step(`choose the issue "${label}"`, async () => {
@@ -199,7 +200,7 @@ export async function withNewWorkspaceIssuesExample(
             }),
           expectIsolation: (isolation) =>
             test.step(`the screen is on ${isolation}`, () =>
-              expectWorkspaceIsolationSelected(page, isolation)),
+              expectWorkspaceModeSelected(page, isolation === "worktree" ? "branch-off" : "local")),
           reopenWithoutPlugin: () =>
             test.step("reopen the screen without the plugin", async () => {
               await removePlugin(PLUGIN_ID);
@@ -208,7 +209,7 @@ export async function withNewWorkspaceIssuesExample(
                 .getByTestId(`sidebar-workspace-row-${getServerId()}:${project.workspaceId}`)
                 .first()
                 .click();
-              await expect(page.getByTestId("workspace-create-isolation-trigger")).toHaveCount(0);
+              await expect(page.getByTestId("workspace-create-mode-trigger")).toHaveCount(0);
               await openNewWorkspaceComposer(page, project);
               await expect(page.getByRole("button", { name: "Mount", exact: true })).toHaveCount(0);
             }),

@@ -177,7 +177,7 @@ test("a checkout that landed on a branch copy stays disclosed across replays", a
     checkoutBranchCopy,
   });
   expect(result).toMatchObject({ phase: "completed", checkoutBranchCopy });
-  expect(await new CreationService(f.directory, silentLogger).create(f.input)).toEqual(result);
+  expect(await f.restart().create(f.input)).toEqual(result);
   expect(f.calls).toEqual(["workspace", "agent", "prompt"]);
 });
 
