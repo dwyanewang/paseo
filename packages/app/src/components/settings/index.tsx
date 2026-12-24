@@ -26,8 +26,10 @@ import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
 import { settingsStyles } from "@/styles/settings";
 import { ControlSizeProvider } from "@/components/ui/control-size";
 import { ExternalLink, type ExternalLinkProps } from "@/components/ui/external-link";
-import { useSettingsRowLayout } from "./row-density";
+import { useSettingsRowLayout, type SettingsRowLayout } from "./row-density";
+import { RowHintLine, type SettingsRowHintStatus } from "./row-header";
 import { SettingsRowTitle } from "./row-label";
+import { SettingsRowMenu } from "./row-menu";
 export { SettingsRowChildren } from "./row-children";
 export { SettingsGroup } from "./headings/settings-group";
 export { SettingsSection } from "./headings/settings-section";
@@ -35,11 +37,12 @@ export { SettingsCollapsibleRow } from "./collapsible-row";
 export { SettingsDetailRow } from "./detail-row";
 export type { SettingsRowHintStatus } from "./row-header";
 export { SettingsAddRow } from "./add-row";
+export { SettingsRowMenu } from "./row-menu";
 export { SettingsBackLink, SettingsDetailHeader } from "./detail-header";
 export { SettingsInfoTip } from "./headings/settings-info-tip";
 export { ListSettingsRows, MenuSettingsRows } from "./row-density";
 
-export type SettingsRowControlLayout = "intrinsic" | "fill";
+export type SettingsRowControlLayout = "intrinsic" | "fill" | "stacked";
 
 /**
  * What app screens can add to a plugin-facing row: an accessory beside the label, such as an info
@@ -56,8 +59,12 @@ interface AppRowExtras {
    * - `"intrinsic"` (default): keeps its content width inline and when wrapped.
    * - `"fill"`: holds a compact inline width via a 999:1 flex ratio with the label and stretches
    *   to 100% of the row's inner width when wrapped onto a second line (for text inputs).
+   * - `"stacked"`: always takes its own line under the label, at the row's full inner width (for
+   *   values too long to read beside it, with their actions).
    */
   controlLayout?: SettingsRowControlLayout;
+  /** Marks a text hint as work under way, a fault, or a value still loading. */
+  hintStatus?: SettingsRowHintStatus;
   errorTestID?: string;
 }
 
@@ -91,6 +98,7 @@ export function SettingsRow({
   leading,
   labelAccessory,
   hint,
+  hintStatus,
   links,
   error,
   errorTestID,
@@ -100,7 +108,7 @@ export function SettingsRow({
 }: AppSettingsRowProps) {
   const layout = useSettingsRowLayout();
   const hasLinks = links !== undefined && links.length > 0;
-  const hasSubtext = Boolean(hint || hasLinks || error);
+  const hasSubtext = Boolean(hint || hintStatus || hasLinks || error);
   const rowStyle = useMemo(() => [layout.row, styles.adaptiveRow], [layout]);
   const leadStyle = useMemo(
     () => [styles.lead, hasSubtext ? styles.leadHinted : styles.leadPlain],
@@ -110,7 +118,11 @@ export function SettingsRow({
     () => (label ? layout.hint : [layout.hint, styles.hintOnly]),
     [label, layout],
   );
-  const controlStyle = controlLayout === "fill" ? styles.controlFluid : styles.control;
+  const controlStyle = {
+    intrinsic: styles.control,
+    fill: styles.controlFluid,
+    stacked: styles.controlStacked,
+  }[controlLayout];
 
   return (
     <View style={rowStyle} testID={testID}>
@@ -118,7 +130,7 @@ export function SettingsRow({
         {leading ? <View style={styles.leading}>{leading}</View> : null}
         <View style={styles.labelColumn}>
           {label ? <SettingsRowTitle label={label} accessory={labelAccessory} /> : null}
-          {typeof hint === "string" ? <Text style={hintStyle}>{hint}</Text> : hint}
+          <RowHint hint={hint} status={hintStatus} hintStyle={hintStyle} />
           {hasLinks ? (
             <View style={styles.links}>
               {links.map((link) => (
@@ -142,23 +154,60 @@ export function SettingsRow({
   );
 }
 
+function RowHint({
+  hint,
+  status,
+  hintStyle,
+}: {
+  hint: ReactNode;
+  status: SettingsRowHintStatus | undefined;
+  hintStyle: SettingsRowLayout["hint"];
+}) {
+  if (status && (typeof hint === "string" || hint === undefined)) {
+    return <RowHintLine hint={hint} status={status} hintStyle={hintStyle} />;
+  }
+  return typeof hint === "string" ? <Text style={hintStyle}>{hint}</Text> : hint;
+}
+
+/** Actions on what a switch row turns on, in a kebab menu before the switch. */
+export interface SettingsSwitchMenu {
+  /** Names the menu for assistive tech and the tooltip, such as "OAuth actions". */
+  label: string;
+  /** `DropdownMenuItem`s. */
+  items: ReactNode;
+  testID?: string;
+}
+
 /** A switch row. App screens may pass `null` while the value is not known yet; see `Switch`. */
 export function SettingsSwitch({
   value,
   onValueChange,
   disabled,
+  menu,
   ...row
 }: Omit<SettingsSwitchProps, "onValueChange" | "value"> &
   Partial<Pick<SettingsSwitchProps, "onValueChange">> &
-  AppRowExtras & { value: boolean | null }) {
+  AppRowExtras & { value: boolean | null; menu?: SettingsSwitchMenu }) {
+  const control = (
+    <Switch
+      value={value}
+      onValueChange={onValueChange}
+      disabled={disabled}
+      accessibilityLabel={row.label}
+    />
+  );
+  if (!menu) {
+    return <SettingsRow {...row}>{control}</SettingsRow>;
+  }
+  // The switch keeps the trailing rail, so it lines up with the switches in the rows around it.
   return (
     <SettingsRow {...row}>
-      <Switch
-        value={value}
-        onValueChange={onValueChange}
-        disabled={disabled}
-        accessibilityLabel={row.label}
-      />
+      <View style={styles.switchWithMenu}>
+        <SettingsRowMenu label={menu.label} inline testID={menu.testID}>
+          {menu.items}
+        </SettingsRowMenu>
+        {control}
+      </View>
     </SettingsRow>
   );
 }
@@ -185,9 +234,16 @@ export function SettingsSelect<Value extends string>({
   options,
   onValueChange,
   disabled,
+  placeholder,
   ...row
-}: SettingsSelectProps<Value> & AppRowExtras) {
-  const selectedLabel = options.find((option) => option.value === value)?.label ?? value;
+}: Omit<SettingsSelectProps<Value>, "value"> &
+  AppRowExtras & {
+    /** Undefined while nothing is chosen, which no option stands for. */
+    value: Value | undefined;
+    placeholder?: string;
+  }) {
+  const selectedLabel =
+    options.find((option) => option.value === value)?.label ?? value ?? placeholder ?? "";
   return (
     <SettingsRow {...row}>
       <DropdownMenu>
@@ -198,7 +254,7 @@ export function SettingsSelect<Value extends string>({
         >
           {selectedLabel}
         </DropdownTrigger>
-        <DropdownMenuContent side="bottom" align="end" width={220}>
+        <DropdownMenuContent side="bottom" align="end" width={220} scrollable>
           {options.map((option) => (
             <SettingsOption
               key={option.value}
@@ -216,12 +272,13 @@ export function SettingsSelect<Value extends string>({
 export function SettingsInput({
   initialValue,
   onChangeText,
+  onSubmitEditing,
   placeholder,
   disabled,
   secureTextEntry,
   ref,
   ...row
-}: SettingsInputProps & AppRowExtras) {
+}: SettingsInputProps & AppRowExtras & { onSubmitEditing?: () => void }) {
   const input = useRef<EditingTextInputHandle>(null);
   useImperativeHandle(
     ref,
@@ -239,6 +296,7 @@ export function SettingsInput({
         ref={input}
         initialValue={initialValue}
         onChangeText={onChangeText}
+        onSubmitEditing={onSubmitEditing}
         placeholder={placeholder}
         editable={!disabled}
         secureTextEntry={secureTextEntry}
@@ -264,6 +322,11 @@ export function SettingsAction({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  switchWithMenu: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
   // Pure Yoga/CSS Flexbox wrapping driven by content and control geometry (no viewport breakpoints,
   // no onLayout measurement loops). Gaps replace label margins so wrapped rows stay aligned to both
   // card rails.
@@ -305,4 +368,5 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
     maxWidth: "100%",
   },
+  controlStacked: { flexGrow: 1, flexBasis: "100%", minWidth: 0 },
 }));

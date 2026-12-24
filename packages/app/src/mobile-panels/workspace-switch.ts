@@ -1,74 +1,336 @@
+import type { SwitchDiagnostics } from "@/watchdog";
 import type { MobilePanelSelection } from "@/stores/panel-store";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
+import type { AfterPaintScheduler } from "@/utils/after-paint-scheduler";
 
-type Destination = ActiveWorkspaceSelection & { name: string };
+export type WorkspaceSwitchView =
+  | "chat"
+  | "empty"
+  | "draft"
+  | "other"
+  | "error"
+  | "recovery"
+  | "host-wait";
+
+/**
+ * What the destination's first committed branch is showing. The cover holds only for content this
+ * device can produce by itself; anything else lifts it, including a wait on the host, which shows
+ * its own header and loading state.
+ */
+export type FirstContent =
+  | { kind: "waiting"; reason: "local" }
+  | { kind: "fallthrough"; view: WorkspaceSwitchView };
+
+const LOCAL_LOADING: FirstContent = { kind: "waiting", reason: "local" };
+const HOST_LOADING: FirstContent = { kind: "fallthrough", view: "host-wait" };
+
+/** What a destination reports while loading: the cover holds for this device, never for the host. */
+export function loadingSwitchContent(source: "cache" | "host"): FirstContent {
+  return source === "cache" ? LOCAL_LOADING : HOST_LOADING;
+}
+
+/** What a destination reports when all it has to show is what went wrong. */
+export const SWITCH_ERROR_CONTENT: FirstContent = { kind: "fallthrough", view: "error" };
+
+export interface SwitchPresentation {
+  covering: boolean;
+}
+
+export interface SwitchDestination {
+  readonly id: number;
+  measure?(signal: "committed" | "listReady" | { rows: number }): void;
+  laidOut(): void;
+  present(content: FirstContent): void;
+  relinquish(): void;
+}
+
+export interface WorkspaceSwitchSnapshot {
+  readonly id: number;
+  readonly destination: ActiveWorkspaceSelection;
+  readonly laidOut: boolean;
+  readonly content: FirstContent;
+}
+
+export interface WorkspaceSwitchCommand {
+  openWorkspace(destination: ActiveWorkspaceSelection): void;
+}
+
+export interface WorkspaceSwitchController {
+  getSnapshot(): WorkspaceSwitchSnapshot | null;
+  getPresentation(): SwitchPresentation;
+  getOpeningDestination(serverId: string, workspaceId: string): SwitchDestination | null;
+  subscribe(listener: () => void): () => void;
+  /**
+   * Whether work that can wait for a switch should still wait. Stays true after the cover lifts,
+   * until the revealed frame is on screen; an abandoned switch ends it at once.
+   */
+  isActive(): boolean;
+  /** Notifies when `isActive()` flips. */
+  subscribeActivity(listener: () => void): () => void;
+  cancel(): void;
+  select(selection: MobilePanelSelection): void;
+  begin(next: ActiveWorkspaceSelection, close: () => void, pressMs?: number): number;
+  beforeExternalNavigation(): void;
+  routeAction(noop: boolean): void;
+}
+
+interface ActiveSwitch {
+  id: number;
+  destination: ActiveWorkspaceSelection;
+  laidOut: boolean;
+  content: FirstContent;
+  release: (() => void) | null;
+  handle: SwitchDestination;
+}
+
+const IDLE_PRESENTATION: SwitchPresentation = { covering: false };
+const COVER_PRESENTATION: SwitchPresentation = { covering: true };
 
 export function createWorkspaceSwitch(deps: {
-  present(title: string | null): void;
-  prepare(destination: Destination): () => void;
-  exists(destination: Destination): boolean;
-  navigate(destination: Destination): void;
-}) {
-  let pending: {
-    destination: Destination;
-    revision: number;
-    release: () => void;
-    opening: boolean;
-  } | null = null;
-  function cancel() {
-    if (!pending) return;
-    const { release } = pending;
-    pending = null;
-    deps.present(null);
+  diagnostics?: SwitchDiagnostics;
+  present(state: SwitchPresentation): void;
+  prepare(destination: ActiveWorkspaceSelection): () => void;
+  navigate(destination: ActiveWorkspaceSelection): void;
+  afterPaint: AfterPaintScheduler;
+}): WorkspaceSwitchController {
+  let nextId = 0;
+  let active: ActiveSwitch | null = null;
+  let presentation: SwitchPresentation = IDLE_PRESENTATION;
+  let navigatingSelf = false;
+  let activity = false;
+  let cancelPendingIdle: (() => void) | null = null;
+  const listeners = new Set<() => void>();
+  const activityListeners = new Set<() => void>();
+
+  function emit(): void {
+    for (const listener of listeners) {
+      listener();
+    }
+  }
+
+  function setActivity(next: boolean): void {
+    cancelPendingIdle?.();
+    cancelPendingIdle = null;
+    if (!next) deps.diagnostics?.finish();
+    if (activity === next) return;
+    activity = next;
+    for (const listener of activityListeners) {
+      listener();
+    }
+  }
+
+  function applyPresentation(next: SwitchPresentation): void {
+    if (next.covering === presentation.covering) return;
+    presentation = next;
+    deps.present(next);
+    deps.diagnostics?.cover(next.covering);
+  }
+
+  function releaseLease(attempt: ActiveSwitch): void {
+    const release = attempt.release;
+    if (!release) return;
+    attempt.release = null;
     release();
   }
-  function select(selection: MobilePanelSelection) {
-    if (
-      pending &&
-      (selection.revision > pending.revision ||
-        (selection.revision === pending.revision && selection.target !== "agent"))
-    )
-      cancel();
-  }
-  return {
-    getSnapshot: () => pending?.destination ?? null,
-    cancel,
-    select,
-    begin(next: Destination, close: () => number) {
-      cancel();
-      deps.present(next.name);
-      try {
-        const revision = close();
-        pending = { destination: next, revision, opening: false, release: deps.prepare(next) };
-      } catch (error) {
-        deps.present(null);
-        throw error;
-      }
-    },
-    settle(selection: MobilePanelSelection) {
-      select(selection);
 
-      if (!pending || pending.opening || pending.revision !== selection.revision) return;
-      const next = pending.destination;
-      if (!deps.exists(next)) return cancel();
-      pending.opening = true;
+  function endAttempt(): boolean {
+    if (!active) return false;
+    const previous = active;
+    active = null;
+    releaseLease(previous);
+    return true;
+  }
+
+  /** Drop the switch with no destination frame to wait for: uncover and go idle now. */
+  function abandon(): void {
+    const ended = endAttempt();
+    applyPresentation(IDLE_PRESENTATION);
+    if (ended) emit();
+    setActivity(false);
+  }
+
+  /** Uncover the destination now, and wake deferred work only once that frame is on screen. */
+  function finishIfReady(attempt: ActiveSwitch): void {
+    if (active !== attempt || !attempt.laidOut || attempt.content.kind !== "fallthrough") return;
+    endAttempt();
+    applyPresentation(IDLE_PRESENTATION);
+    // Scheduled before listeners run, so a switch begun by one of them cancels it.
+    cancelPendingIdle = deps.afterPaint.schedule(() => setActivity(false));
+    emit();
+  }
+
+  function createAttempt(
+    id: number,
+    destination: ActiveWorkspaceSelection,
+    release: () => void,
+  ): ActiveSwitch {
+    const handle: SwitchDestination = {
+      id,
+      measure: deps.diagnostics
+        ? (signal) => {
+            if (active?.id !== id) return;
+            if (typeof signal === "string") deps.diagnostics?.[signal](id);
+            else deps.diagnostics?.rows(id, signal.rows);
+          }
+        : undefined,
+      laidOut() {
+        if (!active || active.id !== id || active.laidOut) return;
+        active.laidOut = true;
+        deps.diagnostics?.laidOut();
+        releaseLease(active);
+        finishIfReady(active);
+      },
+      present(content: FirstContent) {
+        if (!active || active.id !== id) return;
+        active.content = content;
+        finishIfReady(active);
+      },
+      relinquish() {
+        if (!active || active.id !== id) return;
+        abandon();
+      },
+    };
+    return {
+      id,
+      destination,
+      laidOut: false,
+      content: LOCAL_LOADING,
+      release,
+      handle,
+    };
+  }
+
+  function select(selection: MobilePanelSelection): void {
+    if (!active) return;
+    if (selection.target !== "agent") {
+      abandon();
+    }
+  }
+
+  return {
+    getSnapshot() {
+      if (!active) return null;
+      return {
+        id: active.id,
+        destination: active.destination,
+        laidOut: active.laidOut,
+        content: active.content,
+      };
+    },
+    getPresentation: () => presentation,
+    isActive: () => activity,
+    getOpeningDestination(serverId: string, workspaceId: string): SwitchDestination | null {
+      if (
+        !active ||
+        active.destination.serverId !== serverId ||
+        active.destination.workspaceId !== workspaceId
+      ) {
+        return null;
+      }
+      return active.handle;
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    subscribeActivity(listener: () => void) {
+      activityListeners.add(listener);
+      return () => {
+        activityListeners.delete(listener);
+      };
+    },
+    cancel() {
+      abandon();
+    },
+    select,
+    begin(next: ActiveWorkspaceSelection, close: () => void, pressMs?: number): number {
+      // Drop the prior attempt without uncovering, so the spinner delay is not restarted.
+      if (endAttempt()) emit();
+      const id = ++nextId;
+      deps.diagnostics?.begin(id, pressMs);
+      applyPresentation(COVER_PRESENTATION);
       try {
-        deps.navigate(next);
+        // Close first so mobilePanel records closingWorkspaceSidebar: true before navigate()
+        // runs showMobileAgent() (which becomes a no-op preserving the close flag and revision).
+        close();
+        const release = deps.prepare(next);
+        const attempt = createAttempt(id, next, release);
+        active = attempt;
+        emit();
+        setActivity(true);
+        navigatingSelf = true;
+        try {
+          deps.navigate(attempt.destination);
+        } finally {
+          navigatingSelf = false;
+        }
       } catch (error) {
-        cancel();
+        abandon();
         throw error;
       }
+      return id;
     },
-    laidOut({ serverId, workspaceId }: ActiveWorkspaceSelection) {
+    beforeExternalNavigation(): void {
+      if (navigatingSelf || !active) return;
+      abandon();
+    },
+    routeAction(noop: boolean): void {
+      if (active && noop) {
+        abandon();
+      }
+    },
+  };
+}
+
+export interface WorkspaceSwitchCommandDeps {
+  pressClock?: () => number;
+  isCompactNative(): boolean;
+  getController(): WorkspaceSwitchController | null;
+  getFocusedWorkspace(): ActiveWorkspaceSelection | null;
+  getSettledPanel(): MobilePanelSelection;
+  dismissKeyboard(): void;
+  closeWorkspaceSidebar(): void;
+  workspaceExists(destination: ActiveWorkspaceSelection): boolean;
+  navigateToWorkspace(destination: ActiveWorkspaceSelection): void;
+}
+
+export function createWorkspaceSwitchCommand(
+  deps: WorkspaceSwitchCommandDeps,
+): WorkspaceSwitchCommand {
+  return {
+    openWorkspace(destination: ActiveWorkspaceSelection) {
+      const pressMs = deps.pressClock?.();
+      if (!destination.serverId) return;
+      const controller = deps.getController();
+      const current = deps.getFocusedWorkspace();
       if (
-        pending?.opening &&
-        pending.destination.serverId === serverId &&
-        pending.destination.workspaceId === workspaceId
-      )
-        cancel();
-    },
-    routeAction(noop: boolean) {
-      if (pending?.opening && noop) cancel();
+        deps.isCompactNative() &&
+        controller &&
+        current &&
+        deps.getSettledPanel().target === "agent-list"
+      ) {
+        deps.dismissKeyboard();
+        const isSameWorkspace =
+          current.serverId === destination.serverId &&
+          current.workspaceId === destination.workspaceId;
+        if (isSameWorkspace || !deps.workspaceExists(destination)) {
+          controller.cancel();
+          deps.closeWorkspaceSidebar();
+          return;
+        }
+        controller.begin(
+          { serverId: destination.serverId, workspaceId: destination.workspaceId },
+          deps.closeWorkspaceSidebar,
+          pressMs,
+        );
+        return;
+      }
+      deps.navigateToWorkspace({
+        serverId: destination.serverId,
+        workspaceId: destination.workspaceId,
+      });
     },
   };
 }

@@ -10,7 +10,8 @@ import type { AttachmentEntry } from "./types";
  * Attachments as chips side by side. With `natural`, the row is as wide as its chips want to be
  * whatever room it has, which is how its owner learns whether they fit. Without it the chips
  * shrink to the room, cutting their names. `hidden` keeps the row laid out and measured while
- * something else is shown in its place.
+ * something else is shown in its place. It takes no room then, out of the flow, so the line is as
+ * wide as what is shown.
  */
 export function AttachmentChips({
   entries,
@@ -65,7 +66,16 @@ const styles = StyleSheet.create((theme) => {
   return {
     natural: { ...row, flexShrink: 0 },
     shrinking: { ...row, flexShrink: 1, minWidth: 0 },
-    naturalHidden: { ...row, flexShrink: 0, ...concealed },
+    naturalHidden: {
+      ...row,
+      flexShrink: 0,
+      position: "absolute",
+      top: 0,
+      left: 0,
+      // Measure the full row even when its absolute container would shrink to fit.
+      _web: { width: "max-content", maxWidth: "none" },
+      ...concealed,
+    },
     shrinkingHidden: { ...row, flexShrink: 1, minWidth: 0, ...concealed },
   };
 });
