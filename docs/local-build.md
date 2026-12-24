@@ -178,6 +178,14 @@ Windows 交叉打包必须按 server 实际解析的 esbuild JS 版本准备 @es
 2026-12-13 已确认本地 0.17.6/0.18.1/0.20.3 旧 ZIP 都只带 Linux esbuild；仅改
 provider enabled 或 ESBUILD_BINARY_PATH 不能补齐缺失文件。上游 Windows CI 原生安装。
 
+本地语音也有平台依赖。Windows x64 交叉打包按 server 实际解析的 sherpa-onnx-node
+版本准备同版 sherpa-onnx-win-x64，排除宿主机的 Sherpa 原生包。JS 包按相对路径
+加载相邻的 sherpa-onnx.node，必须在创建 app.asar 时通过 files 加入平台包，并用
+asarUnpack 将原生模块和 DLL 放在同一目录。仅在 afterPack 复制文件会缺少 ASAR
+索引。最终 ZIP 校验覆盖 JS 包与平台包版本、ASAR 解包标记和 Windows x64 二进制。
+在 Wine 下可设置 ELECTRON_RUN_AS_NODE=1，用解压后的 Paseo.exe 调用包内的
+loadSherpaOnnxNode 和 Silero VAD，验证时无需启动 daemon。
+
 Android prebuild 后使用八个 Metro worker 和 local-balanced Hermes。第一段单 worker
 并只 rerun bundle task；第二段八 worker、ARM64，不使用全局 rerun-tasks。
 已知旧/current bundle 目录必须恰有一个非空输出；第二段 producer 必须精确 UP-TO-DATE。
