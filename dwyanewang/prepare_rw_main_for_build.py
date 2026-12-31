@@ -1,23 +1,23 @@
 """One locked, logged preflight bound to the original request and main snapshot."""
 import os
 import re
-import selectors
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
 from lifecycle import (
     ControlError, atomic_write, clean, clean_branch, command, contains, emit,
-    frozen_inputs, git, interrupt, lock, main, need, same_repository, stage,
+    control_script, frozen_inputs, git, interrupt, lock, lock_options, main, need, same_repository, stage,
     tip, worktree_for, write_state,
 )
 
 
 def options(argv):
-    values = dict(root="", state="", run_id="", requested="", main_commit=None, push=False, no_fetch=False, refresh=False, recording=False, accepting=False, sync=[])
+    values = dict(root="", state="", run_id="", requested="", main_commit=None, push=False, actions=False, no_fetch=False, refresh=False, recording=False, accepting=False, sync=[])
     scalar = {"--build-root": "root", "--state-file": "state", "--run-id": "run_id", "--requested-at": "requested", "--main-commit": "main_commit"}
-    flags = {"--push": "push", "--no-fetch": "no_fetch", "--refresh-main": "refresh"}
+    flags = {"--push": "push", "--no-fetch": "no_fetch", "--refresh-main": "refresh", "--github-actions": "actions"}
     forwarding = {"--add-pr": 1, "--add-branch": 1, "--remove-branch": 1, "--accept-main-review": 1, "--accept-review-request": 1, "--accept-branch-head": 2, "--update-pr": 2, "--record-review-result": 4}
     index = 0
     while index < len(argv):
@@ -46,6 +46,8 @@ def options(argv):
         index += count + 1
     opt = SimpleNamespace(**values)
     need(opt.root, "--build-root is required.", 2)
+    if opt.actions:
+        need(not opt.state, "--github-actions submits a remote build and cannot write a local --state-file", 2)
     need(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}", opt.run_id), "--run-id is required; retries must reuse the original ID with --no-fetch or --refresh-main.", 2)
     need(not opt.requested or re.fullmatch(r"[1-9][0-9]{0,9}", opt.requested), "invalid request time", 2)
     need(not (opt.no_fetch and opt.refresh), "--no-fetch and --refresh-main are mutually exclusive.", 2)
@@ -84,21 +86,17 @@ class Preflight:
     def timed(self, label, args, cwd=None):
         stage(label + ":start")
         started = time.monotonic()
+        # Windows selectors cannot watch subprocess pipes.
+        def forward(pipe, output):
+            while chunk := pipe.read1(65536):
+                output.write(chunk)
+
         child = subprocess.Popen(list(map(str, args)), cwd=cwd or self.control,
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                 pass_fds=(self.fd,))
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, **lock_options())
+        stderr = threading.Thread(target=forward, args=(child.stderr, sys.stderr))
+        stderr.start()
         try:
-            with selectors.DefaultSelector() as selector:
-                selector.register(child.stdout, selectors.EVENT_READ, sys.stdout)
-                selector.register(child.stderr, selectors.EVENT_READ, sys.stderr)
-                while selector.get_map():
-                    for key, _ in selector.select():
-                        value = os.read(key.fileobj.fileno(), 65536)
-                        if value:
-                            key.data.write(value)
-                        else:
-                            selector.unregister(key.fileobj)
-                            key.fileobj.close()
+            forward(child.stdout, sys.stdout)
         except BaseException:
             child.terminate()
             try:
@@ -108,6 +106,7 @@ class Preflight:
                 child.wait()
             raise
         finally:
+            stderr.join()
             child.stdout.close()
             child.stderr.close()
         status = child.wait()
@@ -193,7 +192,7 @@ class Preflight:
         started = int(time.time())
         if not resume:
             try:
-                self.timed("manifest:sync", ["bash", self.control / "dwyanewang/sync-rw-main-branches.sh", "--frozen-main", frozen, "--check-mergeability", *self.opt.sync])
+                self.timed("manifest:sync", [*control_script(self.control, "sync-rw-main-branches.py"), "--frozen-main", frozen, "--check-mergeability", *self.opt.sync])
             except ControlError as error:
                 if error.status == 3:
                     emit(PASEO_PREFLIGHT_STATUS="review-required")
@@ -208,13 +207,18 @@ class Preflight:
         starting = git(self.root, "branch", "--show-current")
         base_before, target_before = tip(self.root, "rw-base"), tip(self.root, "rw-main")
         started = int(time.time())
-        args = ["bash", self.control / "dwyanewang/rebuild-rw-main.sh", "--build-root", self.root, "--frozen-main", frozen, "--run-id", self.opt.run_id, "--lock-fd", self.fd]
-        self.timed("readiness", [*args, *(["--push"] if self.opt.push else [])])
+        rebuild = [*control_script(self.control, "rebuild_rw_main.py"), "--build-root", self.root, "--lock-fd", self.fd]
+        args = [*rebuild, "--frozen-main", frozen, "--run-id", self.opt.run_id]
+        if self.opt.actions:
+            args += ["--github-actions"]
+        elif self.opt.push:
+            args += ["--push"]
+        self.timed("integration" if self.opt.actions else "readiness", args)
         base_after, target_after = tip(self.root, "rw-base"), tip(self.root, "rw-main")
         rebuilt = target_before != target_after
         backup = tip(self.root, "refs/heads/rw-main-backup-latest")
         inputs = ["package.json", "package-lock.json", ":(glob)**/package.json", ":(glob)patches/**", "scripts/postinstall-patches.mjs"]
-        dependencies = starting != "rw-main" or (rebuilt and (not backup or command(self.root, "git", ["diff", "--quiet", backup + "..rw-main", "--", *inputs], allow_failure=True).returncode != 0))
+        dependencies = not self.opt.actions and (starting != "rw-main" or (rebuilt and (not backup or command(self.root, "git", ["diff", "--quiet", backup + "..rw-main", "--", *inputs], allow_failure=True).returncode != 0)))
         for actual, expected, name in [(tip(self.control, "main"), frozen, "main"), (tip(self.control, "rw-base"), base_after, "rw-base"), (tip(self.root, "HEAD"), target_after, "rw-main")]:
             need(actual == expected, name + " moved after readiness checks; rerun preflight")
         clean(self.control)
@@ -235,8 +239,8 @@ class Preflight:
             write_state(self.state, fields)
             emit(PASEO_PREFLIGHT_STATE_FILE=self.state)
         if self.operation_index.is_file():
-            self.timed("readiness:confirm", ["bash", self.control / "dwyanewang/rebuild-rw-main.sh", "--build-root", self.root, "--lock-fd", self.fd, "--confirm-operation", self.operation_index.read_text().strip()])
-        emit(PASEO_PREFLIGHT_STATUS="ready")
+            self.timed("readiness:confirm", [*rebuild, "--confirm-operation", self.operation_index.read_text().strip()])
+        emit(PASEO_PREFLIGHT_STATUS="submitted" if self.opt.actions else "ready")
 
     def run(self):
         self.fd = lock(self.root)
@@ -264,7 +268,7 @@ class Preflight:
                 need(not self.opt.requested or self.opt.requested == self.requested, "request time changed")
                 need(int(self.requested) <= self.started, "request time is in the future")
                 if not requested_file.is_file():
-                    requested_file.write_text(self.requested + "\n")
+                    atomic_write(requested_file, self.requested + "\n")
                 self.execute(resume)
             except (ControlError, OSError, ValueError, KeyError) as error:
                 status = getattr(error, "status", 1)

@@ -1,4 +1,50 @@
-# Paseo 本地构建
+# Paseo 构建
+
+## GitHub Actions 构建 Windows
+
+`/build-paseo` 默认在当前机器完成 Git 同步、语义审查、合并及冲突处理，交给 GitHub Actions
+验证并打包 Windows x64 ZIP。当前机器只需 Git 和 Python 3.9+，Windows 使用 Git for Windows
+自带的 Bash 读写操作记录。清单含 PR 或指定 PR 时还需已登录的 GitHub CLI。
+
+从 `chore/build-paseo` 控制 worktree 执行。首次使用先检查 `git remote -v` 和
+`git worktree list --porcelain`。缺少 upstream 时添加 `https://github.com/getpaseo/paseo.git`，
+跟踪 main。拉取 origin，从对应的 origin 分支创建缺少的 main、rw-base、rw-main 和清单源分支。
+优先复用已有的 rw-main worktree，否则用 `git worktree add ../paseo-product rw-main` 创建。
+发现本机 rw 分支与远端分叉时先核对来源，切勿覆盖其他机器已推送的工作。
+
+在 PowerShell 中用下列命令开始。Python 解释器也可用 Codex 内置运行时
+`$env:USERPROFILE/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe`。
+记录用户请求时间，无法恢复时用首次命令时间并注明。每次新请求生成一个 ID，重试复用它。
+
+```powershell
+$paseoPython = "$env:USERPROFILE/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe"
+$paseoProduct = (Resolve-Path ../paseo-product).Path
+$paseoRun = [guid]::NewGuid().ToString('N')
+$paseoArgs = @('--github-actions', '--build-root', $paseoProduct, '--run-id', $paseoRun)
+& $paseoPython -X utf8 -B dwyanewang/prepare_rw_main_for_build.py @paseoArgs
+```
+
+默认同步最新 upstream/main。指定上游基线时首次追加 `--main-commit SHA`。下文的冻结快照、
+清单、语义审查、冲突证据、续跑和 lifecycle 规则同样适用。Windows 直接用同一 Python
+解释器执行 `manage_rw_base.py` 与 `rebuild_rw_main.py`。远程模式的 run-bound lifecycle
+传 `--github-actions --run-id ID`，continue 复用 operation 中的模式。操作状态查询和 abort
+只传操作控制参数。远程模式省去本地工具链、依赖、测试、构建、state-file、heartbeat 和下载服务。
+
+- 退出 3 时审查完整冻结区间，用原参数加 `--no-fetch --accept-review-request REQUEST`。
+  退出 4 时检查、提交并推送清单，随后原 ID 加 `--no-fetch` 续跑，省去已经接受的参数。
+- 退出 5 或 6 时在指定 operation worktree 处理冲突、暂存、补齐 conflict-review.tsv，
+  按下文恢复。候选测试按照 Linux runner 选择，超过 32 项仍按下文审查选择文件。
+- 提交时原子推送 rw-base、rw-main 和 `build-paseo/windows/<run-id>/<产品完整 SHA>` 标签。
+  标签专用提交的目录来自控制分支，第一父是控制提交，第二父是合并结果，消息为测试路径列表。
+  普通清单推送不会触发打包。中断后同一 ID 续跑复用标签。代码未变时也可用新 ID 重打。
+- `PASEO_PREFLIGHT_STATUS=submitted` 仅表示已推送。按 `PASEO_BUILD_REQUEST_COMMIT` 查询
+  `GET /repos/dwyanewang/paseo/actions/runs?head_sha=<SHA>`，跟踪 build-paseo-windows.yml
+  到终态。GitHub 负责补丁、格式、lint、typecheck、选中的回归测试、Electron 导出和打包。
+  失败时按失败步骤定位并修复，产品分支已推送，修复后用新 ID 构建。单纯重试同一提交可在
+  Actions 页面 Re-run jobs。只有对应 run 成功且 Artifact 存在才交付，报告上游和产品 SHA、
+  运行链接、Artifact 下载链接及保留期。ZIP 旁附 SHA256SUMS.txt，默认保留 14 天。
+
+## Linux 本地构建
 
 本地构建由 `chore/build-paseo` 控制面管理；产品目录固定为
 `/home/yangfei/Projects/paseo`，正常停留在 `rw-main`。控制面不合入产品分支。

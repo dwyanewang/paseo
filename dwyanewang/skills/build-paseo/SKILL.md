@@ -1,12 +1,18 @@
 ---
 name: build-paseo
-description: 执行 Paseo 本地打包，默认使用最新 upstream/main，可指定上游 commit ID 并保留本地功能。可选服务端、Android ARM64 APK、Windows x64 zip，支持不拉取代码时临时叠加本地测试分支并启动所选产物的下载服务。触发：/build-paseo，或用户说“打包 Paseo”“打 APK”“打 Windows 桌面端”“三端打包”等。
+description: /build-paseo 在本机合并、审查并解决冲突，默认由 GitHub Actions 打 Windows x64 ZIP。支持指定上游提交和原 Linux 服务端、Android、Windows 构建流程。
 ---
 
 # Build Paseo
 
-完整读取 [本地构建文档](../../../docs/local-build.md)，按其冻结请求、语义审查、
-readiness、lifecycle 和后台 attempt 流程执行。文档是唯一流程来源，不复制阶段命令。
+完整读取 [构建文档](../../../docs/local-build.md)。默认走“GitHub Actions 构建 Windows”流程，
+本机只处理 Git、分支审查和冲突。使用当前控制 worktree 与独立产品 worktree，按文档初始化
+缺失的 tracking 分支。使用同一请求 ID 完成 prepare、审查、冲突处理和续跑，远程模式始终带
+`--github-actions`。验证本次请求 SHA 对应的 Actions 运行和产物后给出下载链接。
+只要求合并时按用户要求停在提交构建请求之前。
+
+用户明确要求 Linux 本地构建、Android、服务端、三端或仅本地测试叠加时按原 Linux 流程执行。
+以下固定目录、ready、heartbeat、后台 attempt 和下载服务仅适用于该流程。
 
 - 产品目录固定为 `/home/yangfei/Projects/paseo`，控制面为独立 `chore/build-paseo` worktree。
 - 默认三端，按用户要求选择 server/android/windows。首次 prepare 默认同步最新 `upstream/main`。

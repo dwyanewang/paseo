@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 from lifecycle import (
-    ControlError, clean, clean_branch, command, contains, emit, frozen_inputs, git,
+    ControlError, clean, clean_branch, command, contains, control_script, emit, frozen_inputs, git,
     invoke, load_operation, lock, main, need, object_hash, read_state,
     remove_worktree, same_repository, stage, state_text, tip, worktree_for, write_state,
 )
@@ -16,13 +16,17 @@ from rw_conflict_evidence import auto_stage_patch_unions, snapshot_conflict, val
 
 def options(argv):
     names = {"--build-root": "root", "--state-file": "state", "--run-id": "run_id", "--operation": "operation", "--replacement": "replacement", "--feature": "features", "--branch": "branches", "--adopt-commit": "adoptions"}
-    values = dict(root="", state="", run_id="", operation="", replacement="", features=[], branches=[], adoptions=[], push=False, action="")
+    values = dict(root="", state="", run_id="", operation="", replacement="", features=[], branches=[], adoptions=[], push=False, actions=False, action="")
     index = 0
     while index < len(argv):
         flag = argv[index]
         if flag in ["--help", "-h"]:
-            print("Usage: bash dwyanewang/manage-rw-base.sh --build-root PATH [--push] [--state-file PATH] [--run-id ID] COMMAND [options]\nCommands: status, promote, maintain, retire, continue, abort\n" + "\n".join(names))
+            print("Usage: bash dwyanewang/manage-rw-base.sh --build-root PATH [--push | --github-actions] [--state-file PATH] [--run-id ID] COMMAND [options]\nCommands: status, promote, maintain, retire, continue, abort\n" + "\n".join(names))
             return None
+        if flag == "--github-actions":
+            values["actions"] = True
+            index += 1
+            continue
         if flag == "--push":
             values["push"] = True
             index += 1
@@ -42,6 +46,8 @@ def options(argv):
         index += 2
     need(values["root"] and values["action"], "--build-root and a command are required.", 2)
     need(not values["run_id"] or re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}", values["run_id"]), "invalid run ID", 2)
+    if values["actions"]:
+        need(not values["state"] and (values["run_id"] or values["action"] == "continue"), "--github-actions requires a run-bound request without a local state file", 2)
     return SimpleNamespace(**values)
 
 
@@ -261,12 +267,16 @@ class BaseLifecycle:
     def finalize(self):
         op = self.operation
         starting_branch, target_before = git(self.root, "branch", "--show-current"), tip(self.control, "rw-main")
-        args = [self.control / "dwyanewang/rebuild-rw-main.sh", "--build-root", self.root, "--base-candidate", op["operation_branch_name"], "--parent-operation", op["request"], "--lock-fd", self.fd]
+        program, *rebuild = control_script(self.control, "rebuild_rw_main.py")
+        rebuild += ["--build-root", self.root, "--lock-fd", self.fd]
+        args = [*rebuild, "--base-candidate", op["operation_branch_name"], "--parent-operation", op["request"]]
         if op["operation_mode"] == "run-bound":
             args += ["--frozen-main", op["operation_main"]]
-        if self.opt.push:
+        if op.get("operation_github_actions") == "1":
+            args += ["--github-actions", "--run-id", op["operation_run_id"]]
+        elif self.opt.push:
             args += ["--push"]
-        status = invoke(self.control, "bash", args)
+        status = invoke(self.control, program, args)
         if status:
             emit(PASEO_RW_BASE_OPERATION=op["request"])
             print("rw-main integration paused; continue this lifecycle operation after resolving the child operation." if status == 6 else f"rw-main rebuild or publication failed (exit {status}); the operation was retained. Inspect the preceding error.\nFor network or environment failures, fix the environment and retry continue --operation with the same lifecycle request. Publication may have started; do not abort or change source refs based only on this exit status.")
@@ -303,7 +313,7 @@ class BaseLifecycle:
                 raise ControlError("could not write ready state; lifecycle and rw-main operations were retained for retry") from None
             emit(PASEO_PREFLIGHT_STATE_FILE=self.state_file)
         if child_request:
-            need(invoke(self.control, "bash", [self.control / "dwyanewang/rebuild-rw-main.sh", "--build-root", self.root, "--lock-fd", self.fd, "--confirm-operation", child_request]) == 0, "could not confirm rw-main ready state")
+            need(invoke(self.control, program, [*rebuild, "--confirm-operation", child_request]) == 0, "could not confirm rw-main ready state")
         self.cleanup()
         stage(f"lifecycle:complete action={op['operation_action']} main={op['operation_main']}")
         print("rw-base lifecycle operation completed.")
@@ -313,6 +323,7 @@ class BaseLifecycle:
         need(self.opt.operation, "continue requires --operation REQUEST")
         self.load(self.opt.operation)
         op = self.operation
+        need(not self.opt.actions or op.get("operation_github_actions") == "1", "operation build mode changed")
         need(not self.state_file or self.state_file == op["operation_state_file"], "--state-file does not match the frozen operation request")
         self.state_file = op["operation_state_file"]
         if op["operation_mode"] == "standalone":
@@ -396,6 +407,7 @@ class BaseLifecycle:
             replays = [commit for commit in events if commit in selected]
         fields = dict(
             operation_version=1, operation_action=opt.action,
+            operation_github_actions=int(opt.actions),
             operation_base_before=base, operation_main=main_head,
             operation_control=tip(self.control, "HEAD"),
             operation_state_file=self.state_file, operation_mode=mode,

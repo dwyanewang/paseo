@@ -9,7 +9,7 @@ import time
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
-from candidate_tests import run_candidate_tests
+from candidate_tests import run_candidate_tests, select_tests
 from lifecycle import (
     ControlError, atomic_write, clean, clean_branch, command, contains, emit,
     frozen_inputs, git, interrupt, invoke, load_operation, lock, main, need,
@@ -22,13 +22,17 @@ from rw_conflict_evidence import accept_review, snapshot_conflict, supported_con
 def options(argv):
     names = {"--build-root": "root", "--base-candidate": "base_candidate", "--assembled-candidate": "assembled", "--frozen-main": "frozen", "--run-id": "run_id", "--parent-operation": "parent", "--lock-fd": "lock", "--operation-status": "status", "--abort-operation": "abort", "--confirm-operation": "confirm"}
     values = dict.fromkeys(names.values(), "")
-    values.update(dry=False, push=False)
+    values.update(dry=False, push=False, actions=False)
     index = 0
     while index < len(argv):
         flag = argv[index]
         if flag in ["--help", "-h"]:
-            print("Usage: bash dwyanewang/rebuild-rw-main.sh --build-root PATH [options]\n" + "\n".join(names) + "\n--dry-run\n--push")
+            print("Usage: bash dwyanewang/rebuild-rw-main.sh --build-root PATH [options]\n" + "\n".join(names) + "\n--dry-run\n--push\n--github-actions")
             return None
+        if flag == "--github-actions":
+            values["actions"] = values["push"] = True
+            index += 1
+            continue
         if flag in ["--dry-run", "--push"]:
             values["dry" if flag == "--dry-run" else "push"] = True
             index += 1
@@ -40,6 +44,7 @@ def options(argv):
     opt = SimpleNamespace(**values)
     need(opt.root, "--build-root is required.", 2)
     need(not (opt.dry and opt.push), "--dry-run and --push cannot be used together.", 2)
+    need(not opt.actions or (opt.run_id and opt.frozen and not opt.assembled), "--github-actions requires a frozen request and run ID", 2)
     for value, pattern, message in [(opt.frozen, r"[0-9a-f]{40}", "invalid frozen main"), (opt.run_id, r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}", "invalid run ID"), (opt.lock, r"\d+", "invalid lock fd")]:
         need(not value or re.fullmatch(pattern, value), message, 2)
     controls = list(filter(None, [opt.status, opt.abort, opt.confirm]))
@@ -158,6 +163,14 @@ class Rebuild:
         self.manifest, self.overlays = reviewed_overlays(self.control, self.main)
         if self.opt.frozen:
             frozen_inputs(self.root, self.opt.frozen, [(entry["name"], entry["head"]) for entry in self.overlays])
+        if self.opt.actions:
+            need(self.control != self.root, "GitHub builds require a separate product worktree")
+            need((self.control / ".github/workflows/build-paseo-windows.yml").is_file(), "missing Windows workflow")
+            if not self.index.exists():
+                for name, local in [("rw-base", self.base_before), ("rw-main", self.target_before)]:
+                    remote = tip(self.root, "refs/remotes/origin/" + name)
+                    need(not remote or remote == local, f"{name} differs from origin/{name}; reconcile the product branches before building")
+            return
         helper_specs = [
             ("patched", "PASEO_PATCHED_DEPENDENCIES_HELPER", "prepare-patched-dependencies.mjs"),
             ("install", "PASEO_DEPENDENCY_INSTALL_STATE_HELPER", "dependency-install-state.mjs"),
@@ -204,7 +217,7 @@ class Rebuild:
             base_input=opt.base_candidate,
             manifest_oid=object_hash(self.root, self.manifest.read_bytes()),
             run_id=opt.run_id, parent_request=opt.parent,
-            dry_run=int(opt.dry), push=int(opt.push),
+            dry_run=int(opt.dry), push=int(opt.push), github_actions=int(opt.actions),
             rerere_setting=command(self.control, "git", [
                 "config", "--local", "--get", "rerere.enabled",
             ], allow_failure=True).stdout.strip(),
@@ -229,6 +242,7 @@ class Rebuild:
     def verify_operation(self):
         op, opt, state = self.operation, self.opt, self.progress()
         need(op.get("rw_main_operation_version") == "1", "unsupported operation request version")
+        need(op.get("operation_github_actions", "0") == str(int(opt.actions)), "operation build mode changed")
         publishing = state["rw_main_operation_phase"] in ["publishing", "awaiting-ready"]
         expected = tip(op["operation_worktree"], "HEAD") if Path(op["operation_worktree"]).exists() else ""
         for field, actual, message in [("build_root", str(self.root), "operation build root does not match"), ("control", self.control_head, "control HEAD moved since operation creation"), ("main", self.main, "main moved since operation creation"), ("run_id", opt.run_id, "operation run identity does not match"), ("parent_request", opt.parent, "operation parent identity does not match"), ("dry_run", str(int(opt.dry)), "operation publication intent changed"), ("push", str(int(opt.push)), "operation publication intent changed"), ("base_input", opt.base_candidate, "operation base candidate changed"), ("manifest_oid", object_hash(self.root, self.manifest.read_bytes()), "overlay manifest changed since operation creation")]:
@@ -467,11 +481,34 @@ class Rebuild:
         clean(self.root)
         interrupt("PASEO_TEST_INTERRUPT_AFTER_CAPABILITY_CHECKS", "1", 97)
 
+    def build_tag(self, target):
+        # A tag-only commit keeps both inputs reachable even after rw-main is rebuilt.
+        # Its tree is the control checkout, and its message carries the Linux test list.
+        tag = f"build-paseo/windows/{self.opt.run_id}/{target}"
+        ref = "refs/tags/" + tag
+        tree = tip(self.control, self.control_head + "^{tree}")
+        request = tip(self.control, ref)
+        if request:
+            need(git(self.control, "show", "-s", "--format=%T %P", request) == f"{tree} {self.control_head} {target}", "build tag already exists with different inputs")
+        else:
+            tests = []
+            if self.operation:
+                plan = select_tests(self.root, self.operation, self.target_before, "Linux")
+                tests = [test["file"] for test in plan.chosen]
+            message = f"Build Windows x64 {target[:9]} ({self.opt.run_id})\n\n{json.dumps(tests)}\n"
+            request = command(self.control, "git", ["commit-tree", tree, "-p", self.control_head, "-p", target], input=message.encode()).stdout.decode().strip()
+            git(self.control, "tag", "--no-sign", tag, request)
+        emit(PASEO_BUILD_TAG=tag, PASEO_BUILD_REQUEST_COMMIT=request, PASEO_BUILD_PRODUCT_COMMIT=target)
+        return ref
+
     def push(self, base, target):
         op = self.operation
         base_lease = op["operation_remote_base_before"] if op else tip(self.root, "refs/remotes/origin/rw-base")
         target_lease = op["operation_remote_target_before"] if op else tip(self.root, "refs/remotes/origin/rw-main")
-        git(self.root, "push", "--atomic", "--force-with-lease=refs/heads/rw-base:" + base_lease, "--force-with-lease=refs/heads/rw-main:" + target_lease, "origin", base + ":refs/heads/rw-base", target + ":refs/heads/rw-main")
+        refs = [base + ":refs/heads/rw-base", target + ":refs/heads/rw-main"]
+        if self.opt.actions:
+            refs.append(self.request_tag + ":" + self.request_tag)
+        git(self.root, "push", "--atomic", "--force-with-lease=refs/heads/rw-base:" + base_lease, "--force-with-lease=refs/heads/rw-main:" + target_lease, "origin", *refs)
 
     def result(self, rebuilt):
         emit(PASEO_RW_BASE_BEFORE=self.base_before, PASEO_RW_BASE_AFTER=self.base_head, PASEO_RW_BASE_REBUILT=int(self.base_before != self.base_head), PASEO_RW_MAIN_BEFORE=self.target_before, PASEO_RW_MAIN_AFTER=tip(self.root, "refs/heads/rw-main"), PASEO_RW_MAIN_REBUILT=rebuilt)
@@ -491,6 +528,8 @@ class Rebuild:
             actual = [git(self.root, "ls-remote", "--heads", "origin", "refs/heads/" + branch).split() for branch in ["rw-base", "rw-main"]]
             base_actual, target_actual = [row[0] if row else "" for row in actual]
             if (base_actual, target_actual) == (self.base_head, target):
+                if self.opt.actions:
+                    self.push(self.base_head, target)
                 remote = 1
                 print("Remote publication already completed; continuing local finalization.")
             else:
@@ -569,17 +608,27 @@ class Rebuild:
             need(not target_worktree or target_worktree.resolve() == self.root, f"rw-main is checked out in another worktree: {target_worktree}")
             for entry in self.overlays:
                 clean_branch(self.control, entry["name"])
-            self.timed("readiness:toolchain", "mise", ["install"])
-            activation = command(self.root, "mise", ["activate", "bash"]).stdout
-            if activation.strip():
-                environment = command(self.root, "bash", ["-c", activation + "\nenv -0"]).stdout
-                os.environ.update(record.split("=", 1) for record in environment.split("\0") if "=" in record)
-            if not self.opt.dry and self.base_before == self.base_head and self.target_matches(self.base_head):
+            unchanged = not self.opt.dry and self.base_before == self.base_head and self.target_matches(self.base_head)
+            if not self.opt.actions:
+                self.timed("readiness:toolchain", "mise", ["install"])
+                activation = command(self.root, "mise", ["activate", "bash"]).stdout
+                if activation.strip():
+                    environment = command(self.root, "bash", ["-c", activation + "\nenv -0"]).stdout
+                    os.environ.update(record.split("=", 1) for record in environment.split("\0") if "=" in record)
+            if unchanged:
                 print("No-op: rw-base and rw-main already match every input.")
                 git(self.root, "switch", "--quiet", "rw-main")
+            elif not self.temporary:
+                self.temporary_branch("rw-main-rebuild", self.candidate)
+            if not self.opt.actions:
                 self.ensure_dependencies()
                 self.timed("readiness:router-types", "node", [self.helpers["router"], "--root", self.root])
-                self.verify_candidate()
+                if not unchanged:
+                    self.readiness()
+            self.verify_candidate()
+            if self.opt.actions:
+                self.request_tag = self.build_tag(tip(self.root, "HEAD"))
+            if unchanged:
                 if self.opt.push:
                     self.push(self.base_head, self.target_before)
                 if self.operation:
@@ -587,13 +636,6 @@ class Rebuild:
                 self.retain_or_finish()
                 self.result(0)
                 return
-            if not self.temporary:
-                self.temporary_branch("rw-main-rebuild", self.base_head)
-                git(self.root, "reset", "--hard", self.candidate)
-            self.ensure_dependencies()
-            self.timed("readiness:router-types", "node", [self.helpers["router"], "--root", self.root])
-            self.readiness()
-            self.verify_candidate()
             print("Final candidate: " + tip(self.root, "HEAD"))
             if self.opt.dry:
                 git(self.root, "switch", "--quiet", self.starting_branch)
@@ -610,7 +652,8 @@ class Rebuild:
                     command(self.root, "git", ["switch", "--quiet", self.starting_branch], allow_failure=True)
                 for branch in reversed(self.temporary):
                     command(self.root, "git", ["branch", "-D", branch], allow_failure=True)
-            self.bridge_directory.cleanup()
+            if not self.opt.actions:
+                self.bridge_directory.cleanup()
 
 
 if __name__ == "__main__":

@@ -1,8 +1,11 @@
 """Bounded, reviewed test selection bound to every validation input."""
 import hashlib
+import json
 import os
 import re
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 from lifecycle import ControlError, atomic_write, command, git, contains, invoke, need, object_hash, read_state, stage, tip
 
 
@@ -32,7 +35,7 @@ def excluded(root, file):
 
 def neighbors(root, file):
     directory = Path(root) / Path(file).parent
-    return [str(Path(file).parent / entry.name) for entry in directory.iterdir() if entry.is_file()] if directory.exists() else []
+    return [(Path(file).parent / entry.name).as_posix() for entry in directory.iterdir() if entry.is_file()] if directory.exists() else []
 
 
 def direct_source(root, file):
@@ -144,13 +147,8 @@ def collect(root, operation, target_before):
     return sorted(relevant, key=os.fsencode), [tests[file] for file in sorted(tests, key=os.fsencode)], [excluded_tests[file] for file in sorted(excluded_tests, key=os.fsencode)]
 
 
-def run_candidate_tests(root, control, operation, target_before, bridge, on_failure):
-    if not operation:
-        return
+def select_tests(root, operation, target_before, platform):
     relevant, tests, excluded_tests = collect(root, operation, target_before)
-    if not relevant:
-        return
-    platform = os.environ.get("PASEO_TEST_PLATFORM") or command(root, "uname", ["-s"]).stdout.strip()
     windows = bool(re.match(r"MINGW|MSYS|CYGWIN", platform))
     for test in tests:
         test["runner"] = runner(root, test["file"])
@@ -158,6 +156,38 @@ def run_candidate_tests(root, control, operation, target_before, bridge, on_fail
     applicable = [test for test in tests if test["applicable"]]
     tree = tip(root, "HEAD^{tree}")
     chosen, selection_file, selection_hash, decisions = selection(operation["directory"], tree, applicable)
+    return SimpleNamespace(relevant=relevant, tests=tests, excluded=excluded_tests, applicable=applicable,
+                           chosen=chosen, file=selection_file, digest=selection_hash, decisions=decisions)
+
+
+def batches_for(tests):
+    groups = {}
+    for test in tests:
+        groups.setdefault(test["runner"]["key"], []).append(test)
+    return [group[index:index + 8] for group in groups.values() for index in range(0, len(group), 8)]
+
+
+def run_batches(root, batches, on_failure=None):
+    for index, tests in enumerate(batches):
+        run = tests[0]["runner"]
+        args = ["exec", "--", "vitest", "run", *(["--project", run["project"]] if run["project"] else []), *(test["runner"]["arg"] for test in tests), "--bail=1"]
+        stage(f"integration:capability-tests:batch-{index + 1}:start")
+        status = invoke(Path(root) / run["cwd"], "npm", args, dict(LC_ALL="C", LANG="C", LANGUAGE="C"))
+        stage(f"integration:capability-tests:batch-{index + 1}:end exit={status}")
+        if status:
+            if on_failure:
+                on_failure()
+            need(False, f"candidate capability tests failed with exit {status} in batch {index + 1}")
+
+
+def run_candidate_tests(root, control, operation, target_before, bridge, on_failure):
+    if not operation:
+        return
+    platform = os.environ.get("PASEO_TEST_PLATFORM") or command(root, "uname", ["-s"]).stdout.strip()
+    plan = select_tests(root, operation, target_before, platform)
+    if not plan.relevant:
+        return
+    tree = tip(root, "HEAD^{tree}")
     node, npm = (command(root, program, ["--version"]).stdout.strip() for program in ["node", "npm"])
     toolchain = bridge("hashToolchain", dict(root=str(root), nodeVersion=node, npmVersion=npm))
     dependencies = bridge("hashDependencyInputs", str(root))
@@ -167,34 +197,31 @@ def run_candidate_tests(root, control, operation, target_before, bridge, on_fail
         outputs = "missing"
     inventory = ["rebuild-rw-main.sh", "rw-conflict-evidence.sh", "rebuild_rw_main.py", "rw_conflict_evidence.py", "candidate_tests.py", "lifecycle.py", "build-state.mjs", "build-state-bridge.mjs"]
     executor = sha256("".join(command(control, "git", ["show", f"{operation['operation_control']}:dwyanewang/{file}"]).stdout for file in inventory))
-    groups = {}
-    for test in chosen:
-        groups.setdefault(test["runner"]["key"], []).append(test)
-    batches = [tests[index:index + 8] for tests in groups.values() for index in range(0, len(tests), 8)]
+    batches = batches_for(plan.chosen)
     audit = [
         f"candidate\t{tree}", "locale\tLC_ALL=C LANG=C LANGUAGE=C",
         f"platform\t{platform}", f"node\t{node}", f"npm\t{npm}",
         f"toolchain\t{toolchain}", f"dependencies\t{dependencies}",
         f"outputs\t{outputs}", f"executor\t{executor}", "batch-size\t8",
-        f"applicable-tests\t{len(applicable)}", f"selected-tests\t{len(chosen)}",
-        f"selection-file\t{selection_file}", f"selection-hash\t{selection_hash}",
+        f"applicable-tests\t{len(plan.applicable)}", f"selected-tests\t{len(plan.chosen)}",
+        f"selection-file\t{plan.file}", f"selection-hash\t{plan.digest}",
     ]
-    audit.extend(f"path\t{file}" for file in relevant)
-    for test in tests:
+    audit.extend(f"path\t{file}" for file in plan.relevant)
+    for test in plan.tests:
         audit.append(f"candidate-test\t{test['file']}\t{int(test['applicable'])}\t{';'.join(test['reasons'])}\t{int(test['direct'])}\t{test['runner']['label']}\t{test['runner']['arg']}")
-    for test in excluded_tests:
+    for test in plan.excluded:
         reason = ";".join(test["reasons"])
         audit.extend([f"excluded-test\t{test['file']}\t{reason}", f"coverage-gap\t{test['file']}\texcluded:{reason}"])
-    for test in tests:
+    for test in plan.tests:
         if not test["applicable"]:
             audit.append(f"coverage-gap\t{test['file']}\tplatform:{platform}")
-        decision = decisions.get(test["file"])
+        decision = plan.decisions.get(test["file"])
         if decision and decision["action"] == "skip":
             audit.append(f"coverage-gap\t{test['file']}\treviewed-skip:{decision['explanation']}")
     audit.extend(f"batch-test\t{index + 1}\t{test['file']}\t{test['runner']['arg']}" for index, tests in enumerate(batches) for test in tests)
     file = operation["directory"] / "capability-tests.tsv"
     atomic_write(file, "\n".join(audit) + "\n")
-    if not chosen:
+    if not plan.chosen:
         print("No related candidate tests were found; recording the coverage gap and relying on reviewed evidence plus readiness.")
         stage("integration:capability-tests gap=no-related-tests")
         return
@@ -202,16 +229,23 @@ def run_candidate_tests(root, control, operation, target_before, bridge, on_fail
     passed = operation["directory"] / "capability-tests.pass"
     if passed.exists() and passed.read_text().strip() == input_hash:
         print("Reusing candidate capability tests for identical source, platform, toolchain, dependency, dist, and executor inputs.")
-        stage(f"integration:capability-tests reuse=1 count={len(chosen)}")
+        stage(f"integration:capability-tests reuse=1 count={len(plan.chosen)}")
         return
-    for index, tests in enumerate(batches):
-        run = tests[0]["runner"]
-        args = ["exec", "--", "vitest", "run", *(["--project", run["project"]] if run["project"] else []), *(test["runner"]["arg"] for test in tests), "--bail=1"]
-        stage(f"integration:capability-tests:batch-{index + 1}:start")
-        status = invoke(Path(root) / run["cwd"], "npm", args, dict(LC_ALL="C", LANG="C", LANGUAGE="C"))
-        stage(f"integration:capability-tests:batch-{index + 1}:end exit={status}")
-        if status:
-            on_failure()
-            need(False, f"candidate capability tests failed with exit {status} in batch {index + 1}")
+    run_batches(root, batches, on_failure)
     need(git(root, "status", "--porcelain") == "", "candidate capability tests left tracked or untracked changes")
     atomic_write(passed, input_hash + "\n")
+
+
+if __name__ == "__main__":
+    root = Path.cwd()
+    files = json.load(sys.stdin)
+    need(isinstance(files, list), "expected a JSON list of candidate tests")
+    tests = []
+    for file in files:
+        path = Path(file)
+        need(not path.is_absolute() and ".." not in path.parts and (root / file).is_file(), f"invalid test path: {file}")
+        run = runner(root, file)
+        need(not run["arg"].startswith("-") and not excluded(root, file), f"invalid test: {file}")
+        tests.append(dict(file=file, runner=run))
+    print(f"Running {len(tests)} selected candidate tests.", flush=True)
+    run_batches(root, batches_for(tests))

@@ -1,12 +1,24 @@
 """Shared synchronous Git, sourceable state, and lock primitives for rw lifecycle."""
-import fcntl
 import os
 import re
+import shutil
 import signal
 import subprocess
+import sys
 import time
 import uuid
 from pathlib import Path
+
+if os.name == "nt":
+    import msvcrt
+
+    # Use Git for Windows' Bash for the existing sourceable operation records.
+    git_exe = shutil.which("git")
+    if git_exe:
+        git_root = Path(git_exe).resolve().parents[1]
+        os.environ["PATH"] = os.pathsep.join([str(git_root / "bin"), os.environ["PATH"], str(git_root / "usr/bin")])
+else:
+    import fcntl
 
 
 class ControlError(Exception):
@@ -20,12 +32,26 @@ def need(condition, message, status=1):
         raise ControlError(message, status)
 
 
-def command(root, program, args=(), *, input=None, allow_failure=False, env=None):
+def lock_options():
     fd = os.environ.get("PASEO_LIFECYCLE_LOCK_FD")
+    if not fd:
+        return {}
+    if os.name == "nt":
+        startup = subprocess.STARTUPINFO()
+        startup.lpAttributeList = {"handle_list": [int(fd)]}
+        return {"startupinfo": startup}
+    return {"pass_fds": (int(fd),)}
+
+
+def control_script(control, name):
+    return [sys.executable, "-X", "utf8", "-B", Path(control) / "dwyanewang" / name]
+
+
+def command(root, program, args=(), *, input=None, allow_failure=False, env=None):
     result = subprocess.run([program, *map(str, args)], cwd=root, input=input,
                             text=not isinstance(input, bytes), capture_output=True,
                             env={**os.environ, **(env or {})},
-                            pass_fds=(int(fd),) if fd else ())
+                            **lock_options())
     if not allow_failure and result.returncode:
         raise ControlError(f"{program}: {result.stderr}", result.returncode)
     return result
@@ -45,8 +71,8 @@ def contains(root, older, newer):
 
 
 def object_hash(root, content):
-    result = command(root, "git", ["hash-object", "--stdin"], input=content)
-    return result.stdout.decode().strip() if isinstance(result.stdout, bytes) else result.stdout.strip()
+    data = content.encode() if isinstance(content, str) else content
+    return command(root, "git", ["hash-object", "--stdin"], input=data).stdout.decode().strip()
 
 
 def invoke(root, program, args, env=None):
@@ -63,7 +89,9 @@ def atomic_write(file, content, mode=0o600):
     try:
         with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as output:
             output.write(content.encode() if isinstance(content, str) else content)
-        command(None, "chmod", [f"{mode:o}", temporary])
+        # Windows maps chmod(0400) to read-only, preventing atomic replacement and cleanup.
+        if os.name != "nt":
+            command(None, "chmod", [f"{mode:o}", temporary])
         temporary.replace(file)
     finally:
         temporary.unlink(missing_ok=True)
@@ -108,7 +136,7 @@ while IFS= read -r -d '' state_name; do
   fi
   unset -n state_value
 done'''
-    tokens = command(None, "bash", ["-c", script, "state-reader", file], input="".join(name + "\0" for name in names)).stdout.split("\0")
+    tokens = command(None, "bash", ["-c", script, "state-reader", file.as_posix()], input="".join(name + "\0" for name in names)).stdout.split("\0")
     result, index = {}, 0
     while index < len(tokens) - 1:
         kind, name, count = tokens[index:index + 3]
@@ -184,14 +212,22 @@ def lock(root, inherited=None):
     file = Path(root) / ".dev/build-paseo-artifacts.lock"
     file.parent.mkdir(parents=True, exist_ok=True)
     if inherited:
-        fd = int(inherited)
-        need(Path(f"/proc/self/fd/{fd}").resolve() == file, "inherited build lock does not match the build root")
+        handle = int(inherited)
+        fd = msvcrt.open_osfhandle(handle, os.O_WRONLY) if os.name == "nt" else handle
+        need(os.path.samefile(fd, file), "inherited build lock does not match the build root")
     else:
         fd = os.open(file, os.O_CREAT | os.O_WRONLY, 0o600)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+            if os.name == "nt":
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except (BlockingIOError, PermissionError):
+            os.close(fd)
             raise ControlError(f"another build-paseo workflow already owns the build root: {root}") from None
+    if os.name == "nt":
+        os.set_inheritable(fd, True)
+        fd = msvcrt.get_osfhandle(fd)
     os.environ["PASEO_LIFECYCLE_LOCK_FD"] = str(fd)
     return fd
 

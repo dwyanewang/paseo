@@ -94,6 +94,7 @@ def load_request(file):
 def query_prs(numbers):
     if not numbers:
         return {}
+    need(shutil.which("gh"), "GitHub CLI (gh) is required to query pull requests")
     fields = "\n".join(f"pr_{number}: pullRequest(number: {number}) {{ number state headRefName headRepositoryOwner {{ login }} mergeCommit {{ oid }} title url }}" for number in numbers)
     query = "query BatchPaseoPullRequests($owner: String!, $name: String!) { repository(owner: $owner, name: $name) {" + fields + "\n} }"
     jq = '.data.repository | to_entries[] | .value | select(. != null) | [.number,.state,.headRefName,(.headRepositoryOwner.login // ""),(.mergeCommit.oid // ""),.title,.url] | join("\\u001f")'
@@ -386,11 +387,10 @@ def write_manifest(context):
 
 
 def synchronize(opt):
-    original, main, base = text(ROOT / MANIFEST), tip(ROOT, "refs/heads/main"), tip(ROOT, "refs/heads/rw-base")
+    original, main, base = (ROOT / MANIFEST).read_text(encoding="utf8"), tip(ROOT, "refs/heads/main"), tip(ROOT, "refs/heads/rw-base")
     need(main, "missing local branch: main")
     branch = git(ROOT, "symbolic-ref", "--quiet", "--short", "HEAD")
     need(opt.dry or (not git(ROOT, "status", "--porcelain") and branch == "chore/build-paseo"), "current worktree is not clean or apply mode must run on chore/build-paseo")
-    need(command(ROOT, "bash", ["-c", "command -v gh"], allow_failure=True).returncode == 0, "GitHub CLI (gh) is required")
     if opt.frozen:
         need(SHA.fullmatch(opt.frozen), "invalid frozen main", 2)
         frozen_inputs(ROOT, opt.frozen)
