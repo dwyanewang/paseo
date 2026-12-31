@@ -3,7 +3,8 @@
 ## GitHub Actions 构建 Windows 和 Android
 
 `/build-paseo` 默认在当前机器完成 Git 同步、语义审查、合并及冲突处理，交给 GitHub Actions
-验证代码、并行打包 Windows x64 ZIP 和 Android ARM64 APK。当前机器只需 Git 和 Python 3.9+，
+验证代码、并行打包 Windows x64 ZIP 和 Android ARM64 APK，成功后发布个人版 GitHub Release。
+当前机器只需 Git 和 Python 3.9+，
 Windows 使用 Git for Windows 自带的 Bash 读写操作记录。清单含 PR 或指定 PR 时还需已登录的 GitHub CLI。
 
 从 `chore/build-paseo` 控制 worktree 执行。首次使用先检查 `git remote -v` 和
@@ -30,6 +31,12 @@ $paseoArgs = @('--github-actions', '--build-root', $paseoProduct, '--run-id', $p
 传 `--github-actions --run-id ID`，continue 复用 operation 中的模式。操作状态查询和 abort
 只传操作控制参数。远程模式省去本地工具链、依赖、测试、构建、state-file、heartbeat 和下载服务。
 
+此分工也覆盖临时源 worktree、插件适配、清单更新和失败后的代码修复。先用 Git 审查差异、
+解决冲突，提交前检查暂存内容及 `git diff --cached --check`。需要运行的源分支定向回归，
+在最终提交请求前写入产品目录 `.dev/build-paseo-runs/<run-id>/source-tests.txt`，UTF-8，
+每行一条相对仓库根目录的 Linux 测试路径。由 Windows 打包任务在合并后运行全部选中的测试，
+包括首次冲突中涉及的用例。下文 Linux 流程的本地依赖安装、快检和回归仅用于 Linux 本地构建。
+
 - 退出 3 时审查完整冻结区间，用原参数加 `--no-fetch --accept-review-request REQUEST`。
   退出 4 时检查、提交并推送清单，随后原 ID 加 `--no-fetch` 续跑，省去已经接受的参数。
 - 退出 5 或 6 时在指定 operation worktree 处理冲突、暂存、补齐 conflict-review.tsv，
@@ -37,25 +44,28 @@ $paseoArgs = @('--github-actions', '--build-root', $paseoProduct, '--run-id', $p
 - 提交时原子推送 rw-base、rw-main、构建分支 `build-paseo/clients` 和指向同一请求的
   `build-paseo/clients/<run-id>/<产品完整 SHA>` 标签。只有构建分支的推送会触发打包。
   请求的目录来自控制分支，第一父是控制提交，第二父是产品提交，第三父（如有）是上次请求，
-  使构建分支可以快进。标题是标签名，正文为测试路径列表。中断后同一 ID 续跑复用标签。
+  使构建分支可以快进。标题是标签名，JSON 正文记录上游 `main` 和回归文件 `tests`。
+  同一上游快照的后续请求继承仍适用的测试，并合入新增项。中断后同一 ID 续跑复用标签。
   代码未变时也可用新 ID 重打。
 - `PASEO_PREFLIGHT_STATUS=submitted` 仅表示已推送。按 `PASEO_BUILD_REQUEST_COMMIT` 查询
   `GET /repos/dwyanewang/paseo/actions/runs?head_sha=<SHA>`，跟踪 build-paseo.yml 到终态。
   两个独立的 Ubuntu runner 验证同一产品提交和补丁。Windows 任务执行格式、lint、typecheck、
   选中的回归测试、Electron 导出和交叉打包。Android 任务用 JDK 21、Expo prebuild 和 Gradle
-  分两段打包 arm64-v8a Release，校验 JS bundle、原生库及 APK 签名。沿用本地构建的 Expo
+  打包 arm64-v8a Release，校验 JS bundle、原生库及 APK 签名。沿用本地构建的 Expo
   模板调试签名和 `sh.paseo` 包名。覆盖安装要求新旧 APK 签名一致。
-- GitHub 按 ref 隔离缓存。保持固定构建分支以跨请求复用 npm、Electron 和 Gradle 缓存。
-  `setup-gradle` 在这个非默认分支上显式允许写入，两段 Gradle 命令都启用 `--build-cache`。
-  两阶段共用一个 4 GiB 堆的 Gradle daemon，最多 3 个 Gradle worker。第一段强制生成当次
-  JS bundle（Metro 3 workers），第二段要求 bundle 为 UP-TO-DATE。另存 Metro 转换缓存和
-  ccache 编译缓存。锁文件、补丁或打包配置变化时更新缓存前缀，其他提交可按前缀恢复，
-  由 Metro 和 ccache 校验每个输入。两段每分钟输出进度，在 Actions 摘要记录耗时、
-  整台 runner 的 CPU、内存、可用磁盘采样和 Gradle 任务统计。用不同 ID、同一产品 SHA
-  连续构建时，等第一轮缓存保存完成后再提交第二轮，比较 from cache 数量和总耗时。
-- 单端失败时另一端继续执行。按失败步骤定位并修复后用新 ID 构建。同一提交可在 Actions 页面
-  Re-run failed jobs。确认对应 run 成功且两个 Artifact 都存在后，报告上游和产品 SHA、
-  运行链接、两个下载链接及保留期。ZIP 和 APK 各附 SHA256SUMS.txt，默认保留 14 天。
+- GitHub 按 ref 隔离缓存。固定分支跨请求复用 npm 下载、Electron 和 Gradle 缓存。锁文件
+  变化时恢复旧 npm 下载和 C++ 对象，由 npm 和 ccache 校验内容。Metro 按转换配置恢复，
+  当次强制生成 Hermes bundle 后立即保存。原生库合并后立即保存 ccache，再执行 R8 和组装。
+  各阶段共用 4 GiB 堆、最多 3 个 worker 的 Gradle daemon，组装要求 bundle 为 UP-TO-DATE。
+- 两个平台独立排队。提交修复时保留运行中的 Android 任务。每次重新生成并核对 bundle，
+  仅当产品文件（排除 `packages/server/src` 下的 TypeScript）、打包脚本、工具版本及生成
+  资源指纹完全一致时才复用已校验 APK，再次检查 SHA256、包内 bundle 和签名证书。
+- 单端失败时另一端继续执行。修复代码后用新 ID 加 `--main-commit` 固定原上游 SHA。
+  同一提交的暂时故障可用 Re-run failed jobs。双端通过后，独立的 `publish-release` 任务
+  校验本次两个 Artifact，创建指向产品提交的 `personal-v<版本>-build.<运行序号>` 草稿，
+  三个附件的 SHA256 全部匹配后公开。发布失败时重试该任务即可续传。确认标签目标及附件，
+  报告上游和产品 SHA、Actions、Release 和 APK、ZIP、SHA256SUMS.txt 直链。Actions 产物
+  保留 14 天，Release 附件独立保留。
 - 推送后持续查不到 run 时，先核实远端构建分支、标签和 Actions 设置。若 GitHub 返回
   `422 Actions has been disabled for this repository.`，即使权限 API 显示 `enabled: true`，
   也要报告阻塞和 GitHub 请求 ID，请仓库所有者联系 GitHub Support 复核。

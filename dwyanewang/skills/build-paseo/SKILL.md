@@ -8,7 +8,12 @@ description: /build-paseo 在本机合并、审查并解决冲突，默认由 Gi
 完整读取 [构建文档](../../../docs/local-build.md)。默认走“GitHub Actions 构建 Windows 和 Android”流程，
 本机只处理 Git、分支审查和冲突。使用当前控制 worktree 与独立产品 worktree，按文档初始化
 缺失的 tracking 分支。使用同一请求 ID 完成 prepare、审查、冲突处理和续跑，远程模式始终带
-`--github-actions`。验证本次请求 SHA 对应的两个任务和产物后给出各自的下载链接。
+`--github-actions`。源分支适配和 CI 修复也只在本机做 Git 审查、编辑、合并及提交。把额外的
+定向测试路径写入本次请求的 `source-tests.txt`。由 Actions 安装依赖、编译、检查格式、lint、
+类型和回归测试。下方 Linux 流程中的源 worktree 安装、编译和本地快检仅适用于本地构建。
+已提交请求需要修复时，用新 ID 和相同上游 SHA，保留运行中的 Android 任务。
+跟踪本次请求到双端构建和 `publish-release` 完成，核对发行标签的产品 SHA 和三个附件，
+给出公开 Release、APK、ZIP、校验文件和 Actions 链接。
 只要求合并时按用户要求停在提交构建请求之前。
 
 用户明确要求 Linux 本地构建、服务端、三端或仅本地测试叠加时按原 Linux 流程执行。

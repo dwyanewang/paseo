@@ -9,7 +9,7 @@ import time
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
-from candidate_tests import run_candidate_tests, select_tests
+from candidate_tests import excluded, run_candidate_tests, select_tests
 from lifecycle import (
     BUILD_BRANCH, RESERVED_BRANCHES, ControlError, atomic_write, clean, clean_branch, command, contains, emit,
     frozen_inputs, git, interrupt, invoke, load_operation, lock, main, need,
@@ -481,6 +481,44 @@ class Rebuild:
         clean(self.root)
         interrupt("PASEO_TEST_INTERRUPT_AFTER_CAPABILITY_CHECKS", "1", 97)
 
+    def request_tests(self, previous):
+        tests = set()
+        if self.operation:
+            plan = select_tests(self.root, self.operation, self.target_before, "Linux")
+            tests.update(test["file"] for test in plan.chosen)
+
+        # A repair may change only a helper. Carry forward the regressions that
+        # prompted it, even if this merge has fewer (or no) conflicts.
+        while previous:
+            metadata = json.loads(git(self.control, "log", "-1", "--format=%b", previous))
+            if isinstance(metadata, dict):
+                if metadata["main"] == self.main:
+                    tests.update(metadata["tests"])
+                break
+            # COMPAT(buildRequest): v0.23.2, pre-metadata requests through 2027-06-30.
+            manifest = git(self.control, "show", previous + ":dwyanewang/rw-main-branches.txt")
+            if f"reviewed-main:{self.main}" not in manifest:
+                break
+            tests.update(metadata)
+            previous = tip(self.control, previous + "^3")
+
+        # Source-branch repairs happen before the merge operation exists.
+        extra = self.root / ".dev/build-paseo-runs" / self.opt.run_id / "source-tests.txt"
+        if extra.is_file():
+            for file in extra.read_text(encoding="utf-8-sig").splitlines():
+                if file.strip():
+                    tests.add(file.strip())
+        selected = []
+        for file in sorted(tests):
+            path = Path(file)
+            need(not path.anchor and ".." not in path.parts and path.as_posix() == file,
+                 f"invalid regression path: {file}")
+            if not (self.root / file).is_file() or excluded(self.root, file) or ".windows-shell.test." in file:
+                stage(f"integration:capability-tests gap=unavailable-on-linux path={file}")
+                continue
+            selected.append(file)
+        return selected
+
     def build_request(self, target):
         tag = f"{BUILD_BRANCH}/{self.opt.run_id}/{target}"
         ref = "refs/tags/" + tag
@@ -492,16 +530,13 @@ class Rebuild:
             need(inputs[:3] == [tree, self.control_head, target] and len(inputs) in (3, 4),
                  "build tag already exists with different inputs")
         else:
-            tests = []
-            if self.operation:
-                plan = select_tests(self.root, self.operation, self.target_before, "Linux")
-                tests = [test["file"] for test in plan.chosen]
+            metadata = dict(main=self.main, tests=self.request_tests(previous))
             # Keep the two pinned inputs first. The third parent makes the shared
             # Actions branch fast-forward only, including rebuilds of the same product.
             parents = ["-p", self.control_head, "-p", target]
             if previous:
                 parents.extend(["-p", previous])
-            message = f"{tag}\n\n{json.dumps(tests)}\n"
+            message = f"{tag}\n\n{json.dumps(metadata)}\n"
             request = command(self.control, "git", ["commit-tree", tree, *parents], input=message.encode()).stdout.decode().strip()
             git(self.control, "tag", "--no-sign", tag, request)
         emit(PASEO_BUILD_TAG=tag, PASEO_BUILD_REQUEST_COMMIT=request, PASEO_BUILD_PRODUCT_COMMIT=target)

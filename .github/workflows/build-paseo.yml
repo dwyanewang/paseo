@@ -10,14 +10,14 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: build-paseo-clients
-  cancel-in-progress: true
-
 jobs:
   build:
     name: ${{ matrix.target }}
     if: ${{ !github.event.deleted }}
+    # A fixed Windows check can start while the previous Android job finishes.
+    concurrency:
+      group: build-paseo-${{ matrix.target }}
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix:
@@ -48,7 +48,7 @@ jobs:
           test "$(git rev-parse HEAD^{tree})" = "$(git rev-parse HEAD^1^{tree})"
           test "$(git ls-remote --refs origin "refs/tags/$tag" | cut -f1)" = "$GITHUB_SHA"
           echo "sha=$product_sha" >> "$GITHUB_OUTPUT"
-          git log -1 --format=%b > "$RUNNER_TEMP/candidate-tests.json"
+          git log -1 --format=%b | jq -e '.tests | select(type == "array")' > "$RUNNER_TEMP/candidate-tests.json"
           echo "Request $tag" >> "$GITHUB_STEP_SUMMARY"
           echo "Control commit $(git rev-parse HEAD^1)" >> "$GITHUB_STEP_SUMMARY"
           echo "Product commit $product_sha" >> "$GITHUB_STEP_SUMMARY"
@@ -64,8 +64,19 @@ jobs:
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: product/package-lock.json
+          package-manager-cache: false
+
+      - name: Locate npm download cache
+        id: npm
+        run: echo "path=$(npm config get cache)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore npm downloads
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        id: downloads
+        with:
+          path: ${{ steps.npm.outputs.path }}
+          key: node-cache-${{ runner.os }}-x64-npm-${{ hashFiles('product/package-lock.json') }}
+          restore-keys: node-cache-${{ runner.os }}-x64-npm-
 
       - name: Cache Electron downloads
         if: matrix.target == 'windows-x64'
@@ -80,9 +91,6 @@ jobs:
 
       - name: Prepare Android compiler cache
         if: matrix.target == 'android-arm64'
-        id: compiler
-        env:
-          INPUT_HASH: ${{ hashFiles('product/package-lock.json', 'product/patches/**', 'product/packages/app/babel.config.js', 'product/packages/app/metro.config.cjs', 'product/packages/app/app.config.js') }}
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
@@ -90,31 +98,55 @@ jobs:
           curl -fsSL --retry 3 -o ccache.tar.gz https://github.com/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4-linux-x86_64-glibc.tar.gz
           echo '239cfd2344a3de92629c7a517fea55f6d81f72bfcfae16075e6415628a57202a  ccache.tar.gz' | sha256sum -c -
           tar -xzf ccache.tar.gz --strip-components=1 ccache-4.14.4-linux-x86_64-glibc/ccache
-          echo "prefix=android-arm64-v1-$INPUT_HASH-" >> "$GITHUB_OUTPUT"
 
-      # Reuse individual translation units and Metro transforms. Each tool checks
-      # its source inputs again, including when restoring a previous product commit.
-      - name: Cache Android C++ objects and Metro transforms
+      - name: Restore C++ objects
         if: matrix.target == 'android-arm64'
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        id: cpp
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/ccache-data
+          key: cpp-arm64-v1-${{ hashFiles('product/package-lock.json') }}-${{ steps.request.outputs.sha }}
+          restore-keys: |
+            cpp-arm64-v1-${{ hashFiles('product/package-lock.json') }}-
+            cpp-arm64-v1-
+
+      - name: Restore Metro transforms
+        if: matrix.target == 'android-arm64'
+        id: metro
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/metro-cache
+          key: metro-android-v1-${{ hashFiles('product/packages/app/babel.config.*', 'product/packages/app/metro.config.*', 'product/packages/app/bundler/**') }}-${{ steps.request.outputs.sha }}
+          restore-keys: metro-android-v1-${{ hashFiles('product/packages/app/babel.config.*', 'product/packages/app/metro.config.*', 'product/packages/app/bundler/**') }}-
+
+      # COMPAT(androidCache): v0.23.2, seed both split caches from v1 through 2027-01-14.
+      - name: Seed split caches from a compatible legacy build
+        if: matrix.target == 'android-arm64' && !steps.cpp.outputs.cache-matched-key && !steps.metro.outputs.cache-matched-key
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: |
             ${{ runner.temp }}/ccache-data
             ${{ runner.temp }}/metro-cache
-          key: ${{ steps.compiler.outputs.prefix }}${{ steps.request.outputs.sha }}
-          restore-keys: ${{ steps.compiler.outputs.prefix }}
+          key: android-arm64-v1-${{ hashFiles('product/package-lock.json', 'product/patches/**', 'product/packages/app/babel.config.js', 'product/packages/app/metro.config.cjs', 'product/packages/app/app.config.js') }}-${{ steps.request.outputs.sha }}
 
       - name: Install dependencies and verify patches
         working-directory: product
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: ${{ matrix.target == 'android-arm64' && '1' || '' }}
-          NPM_CONFIG_PREFER_OFFLINE: ${{ matrix.target == 'android-arm64' }}
+          NPM_CONFIG_PREFER_OFFLINE: "true"
         run: |
           set -euo pipefail
           node ../control/dwyanewang/prepare-patched-dependencies.mjs validate --root "$PWD"
           npm install --include=dev 2>&1 | tee "$RUNNER_TEMP/npm-install.log"
           node ../control/dwyanewang/prepare-patched-dependencies.mjs check-install-log --log "$RUNNER_TEMP/npm-install.log"
           node ../control/dwyanewang/prepare-patched-dependencies.mjs verify --root "$PWD"
+
+      - name: Save npm downloads once for both platforms
+        if: matrix.target == 'windows-x64' && steps.downloads.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ steps.npm.outputs.path }}
+          key: ${{ steps.downloads.outputs.cache-primary-key }}
 
       - name: Check formatting and lint
         if: matrix.target == 'windows-x64'
@@ -194,7 +226,8 @@ jobs:
         with:
           cache-read-only: false
 
-      # Keep Hermes and native compilation separate, reusing one Gradle JVM.
+      # Generate this request's bundle even on a server-only repair. RN omits
+      # sibling workspace outputs from the inputs to its Gradle task.
       - name: Bundle Android JavaScript with Metro and Hermes
         if: matrix.target == 'android-arm64'
         working-directory: product/packages/app/android
@@ -218,34 +251,108 @@ jobs:
           if [[ -d "$TMPDIR/metro-cache" ]]; then du -sh "$TMPDIR/metro-cache"; fi
           mapfile -t bundles < <(find app/build/generated/assets -type f -name index.android.bundle -size +0c)
           test "${#bundles[@]}" -eq 1
+          echo "BUNDLE=${bundles[0]}" >> "$GITHUB_ENV"
 
-      - name: Compile native modules and assemble Android ARM64 APK
+      - name: Save Metro transforms before native compilation
+        if: matrix.target == 'android-arm64' && steps.metro.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/metro-cache
+          key: ${{ steps.metro.outputs.cache-primary-key }}
+
+      - name: Fingerprint Android inputs and generated assets
         if: matrix.target == 'android-arm64'
+        id: inputs
+        working-directory: product
+        run: |
+          set -euo pipefail
+          # Omit server-only TypeScript. Keep every package manifest, lockfile,
+          # patch, app source, native module and the actual Hermes output.
+          {
+            git ls-files -s -z -- . ':(exclude,glob)packages/server/src/**/*.ts'
+            git -C ../control ls-files -s -z -- .github/workflows/build-paseo.yml dwyanewang/configure-android-build.mjs dwyanewang/prepare-patched-dependencies.mjs
+            node --version
+            npm --version
+            java -version 2>&1
+            echo "$ImageOS $ImageVersion"
+            cd packages/app/android
+            find app/build/generated/assets app/build/generated/res -type f -print0 | sort -z | xargs -0 -r sha256sum
+            sha256sum "$BUNDLE"
+          } > "$RUNNER_TEMP/android-inputs"
+          sha256sum "$RUNNER_TEMP/android-inputs" | cut -d' ' -f1 > "$RUNNER_TEMP/android-key"
+          echo "key=apk-arm64-v1-$(cat "$RUNNER_TEMP/android-key")" >> "$GITHUB_OUTPUT"
+
+      - name: Restore verified APK for identical Android inputs
+        if: matrix.target == 'android-arm64'
+        id: apk
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/verified-apk
+          key: ${{ steps.inputs.outputs.key }}
+
+      - name: Compile Android native libraries
+        if: matrix.target == 'android-arm64' && steps.apk.outputs.cache-hit != 'true'
         working-directory: product/packages/app/android
         env: *android-release
         run: |
           set -euo pipefail
           "$RUNNER_TEMP/ccache" --zero-stats
+          python3 "$GITHUB_WORKSPACE/control/dwyanewang/profile_actions_gradle.py" native \
+            ./gradlew :app:mergeReleaseNativeLibs --build-cache --console=plain --daemon \
+            --no-parallel -PreactNativeArchitectures=arm64-v8a --max-workers=3 \
+            "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1024m"
+          "$RUNNER_TEMP/ccache" --show-stats | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Save C++ objects before R8 and APK assembly
+        if: matrix.target == 'android-arm64' && steps.apk.outputs.cache-hit != 'true' && steps.cpp.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/ccache-data
+          key: ${{ steps.cpp.outputs.cache-primary-key }}
+
+      - name: Assemble Android ARM64 APK
+        if: matrix.target == 'android-arm64' && steps.apk.outputs.cache-hit != 'true'
+        working-directory: product/packages/app/android
+        env: *android-release
+        run: |
+          set -euo pipefail
           python3 "$GITHUB_WORKSPACE/control/dwyanewang/profile_actions_gradle.py" assemble \
             ./gradlew :app:assembleRelease --build-cache --console=plain --daemon \
             --no-parallel -PreactNativeArchitectures=arm64-v8a --max-workers=3 \
             "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1024m" | tee "$RUNNER_TEMP/assemble.log"
           grep -Fx '> Task :app:createBundleReleaseJsAndAssets UP-TO-DATE' "$RUNNER_TEMP/assemble.log"
           awk '/^[0-9]+ actionable tasks?:/' "$RUNNER_TEMP/assemble.log" >> "$GITHUB_STEP_SUMMARY"
-          "$RUNNER_TEMP/ccache" --show-stats | tee -a "$GITHUB_STEP_SUMMARY"
+          mkdir -p "$RUNNER_TEMP/verified-apk"
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/verified-apk/"
+          cd "$RUNNER_TEMP/verified-apk"
+          sha256sum app-release.apk > SHA256SUMS.txt
+          cp "$RUNNER_TEMP/android-key" inputs
+          echo "$GITHUB_RUN_ID" > run
 
       - name: Verify Android package and signing certificate
         if: matrix.target == 'android-arm64'
         working-directory: product/packages/app
         run: |
           set -euo pipefail
-          apk=android/app/build/outputs/apk/release/app-release.apk
+          apk="$RUNNER_TEMP/verified-apk/app-release.apk"
+          cmp "$RUNNER_TEMP/android-key" "$RUNNER_TEMP/verified-apk/inputs"
+          (cd "$RUNNER_TEMP/verified-apk" && sha256sum -c SHA256SUMS.txt)
+          echo "APK built by run $(cat "$RUNNER_TEMP/verified-apk/run")" >> "$GITHUB_STEP_SUMMARY"
           unzip -tq "$apk" AndroidManifest.xml assets/index.android.bundle 'lib/arm64-v8a/*.so'
+          unzip -p "$apk" assets/index.android.bundle | cmp - "android/$BUNDLE"
           apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
-          "$apksigner" verify --print-certs "$apk"
+          "$apksigner" verify --print-certs "$apk" | tee "$RUNNER_TEMP/signing.log"
+          grep -F 'certificate SHA-256 digest: fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c' "$RUNNER_TEMP/signing.log"
           version=$(node -p "require('./package.json').version")
           mkdir "$GITHUB_WORKSPACE/artifact"
-          mv "$apk" "$GITHUB_WORKSPACE/artifact/Paseo-$version-arm64-v8a.apk"
+          cp "$apk" "$GITHUB_WORKSPACE/artifact/Paseo-$version-arm64-v8a.apk"
+
+      - name: Save verified APK for server-only repairs
+        if: matrix.target == 'android-arm64' && steps.apk.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/verified-apk
+          key: ${{ steps.inputs.outputs.key }}
 
       - name: Record version, commit and SHA256
         id: archive
@@ -256,7 +363,7 @@ jobs:
           cat SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
           version=$(node -p "require('../product/package.json').version")
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "sha=$(git -C ../product rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git -C ../product rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Upload verified package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -266,3 +373,29 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
+          overwrite: true
+
+  publish-release:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout pinned build request
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Download both packages from this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: paseo-*
+          path: ${{ runner.temp }}/packages
+          digest-mismatch: error
+
+      - name: Verify checksums and publish personal Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B dwyanewang/publish_personal_release.py "$RUNNER_TEMP/packages"
