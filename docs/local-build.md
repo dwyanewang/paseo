@@ -1,10 +1,10 @@
 # Paseo 构建
 
-## GitHub Actions 构建 Windows
+## GitHub Actions 构建 Windows 和 Android
 
 `/build-paseo` 默认在当前机器完成 Git 同步、语义审查、合并及冲突处理，交给 GitHub Actions
-验证并打包 Windows x64 ZIP。当前机器只需 Git 和 Python 3.9+，Windows 使用 Git for Windows
-自带的 Bash 读写操作记录。清单含 PR 或指定 PR 时还需已登录的 GitHub CLI。
+验证代码、并行打包 Windows x64 ZIP 和 Android ARM64 APK。当前机器只需 Git 和 Python 3.9+，
+Windows 使用 Git for Windows 自带的 Bash 读写操作记录。清单含 PR 或指定 PR 时还需已登录的 GitHub CLI。
 
 从 `chore/build-paseo` 控制 worktree 执行。首次使用先检查 `git remote -v` 和
 `git worktree list --porcelain`。缺少 upstream 时添加 `https://github.com/getpaseo/paseo.git`，
@@ -34,15 +34,18 @@ $paseoArgs = @('--github-actions', '--build-root', $paseoProduct, '--run-id', $p
   退出 4 时检查、提交并推送清单，随后原 ID 加 `--no-fetch` 续跑，省去已经接受的参数。
 - 退出 5 或 6 时在指定 operation worktree 处理冲突、暂存、补齐 conflict-review.tsv，
   按下文恢复。候选测试按照 Linux runner 选择，超过 32 项仍按下文审查选择文件。
-- 提交时原子推送 rw-base、rw-main 和 `build-paseo/windows/<run-id>/<产品完整 SHA>` 标签。
+- 提交时原子推送 rw-base、rw-main 和 `build-paseo/clients/<run-id>/<产品完整 SHA>` 标签。
   标签专用提交的目录来自控制分支，第一父是控制提交，第二父是合并结果，提交正文为测试路径列表。
   普通清单推送不会触发打包。中断后同一 ID 续跑复用标签。代码未变时也可用新 ID 重打。
 - `PASEO_PREFLIGHT_STATUS=submitted` 仅表示已推送。按 `PASEO_BUILD_REQUEST_COMMIT` 查询
-  `GET /repos/dwyanewang/paseo/actions/runs?head_sha=<SHA>`，跟踪 build-paseo-windows.yml
-  到终态。GitHub 负责补丁、格式、lint、typecheck、选中的回归测试、Electron 导出和打包。
-  失败时按失败步骤定位并修复，产品分支已推送，修复后用新 ID 构建。单纯重试同一提交可在
-  Actions 页面 Re-run jobs。只有对应 run 成功且 Artifact 存在才交付，报告上游和产品 SHA、
-  运行链接、Artifact 下载链接及保留期。ZIP 旁附 SHA256SUMS.txt，默认保留 14 天。
+  `GET /repos/dwyanewang/paseo/actions/runs?head_sha=<SHA>`，跟踪 build-paseo.yml 到终态。
+  两个独立的 Ubuntu runner 验证同一产品提交和补丁。Windows 任务执行格式、lint、typecheck、
+  选中的回归测试、Electron 导出和交叉打包。Android 任务用 JDK 21、Expo prebuild 和 Gradle
+  分两段打包 arm64-v8a Release，校验 JS bundle、原生库及 APK 签名。沿用本地构建的 Expo
+  模板调试签名和 `sh.paseo` 包名。覆盖安装要求新旧 APK 签名一致。
+- 单端失败时另一端继续执行。按失败步骤定位并修复后用新 ID 构建。同一提交可在 Actions 页面
+  Re-run failed jobs。确认对应 run 成功且两个 Artifact 都存在后，报告上游和产品 SHA、
+  运行链接、两个下载链接及保留期。ZIP 和 APK 各附 SHA256SUMS.txt，默认保留 14 天。
 - 推送后持续查不到 run 时，先核实远端标签和 Actions 设置。若 GitHub 返回
   `422 Actions has been disabled for this repository.`，即使权限 API 显示 `enabled: true`，
   也要报告阻塞和 GitHub 请求 ID，请仓库所有者联系 GitHub Support 复核。

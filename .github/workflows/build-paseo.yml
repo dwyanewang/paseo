@@ -1,0 +1,208 @@
+name: Build Paseo (Windows & Android)
+run-name: Windows x64 + Android ARM64 · ${{ github.ref_name }}
+
+# /build-paseo pushes this request together with rw-base and rw-main. Its tree
+# is the control plane, its parents are the control and product commits.
+on:
+  push:
+    tags: ["build-paseo/clients/*/*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-paseo-clients
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    if: ${{ !github.event.deleted }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [windows-x64, android-arm64]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      NPM_CONFIG_AUDIT: "false"
+      NPM_CONFIG_FUND: "false"
+      ONNXRUNTIME_NODE_INSTALL: skip
+    steps:
+      - name: Checkout build request
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: control
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify pinned commits
+        id: request
+        working-directory: control
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^build-paseo/clients/[a-zA-Z0-9_-]+/([a-f0-9]{40})$ ]]
+          product_sha="${BASH_REMATCH[1]}"
+          test "$(git rev-parse HEAD^2)" = "$product_sha"
+          test "$(git rev-parse HEAD^{tree})" = "$(git rev-parse HEAD^1^{tree})"
+          echo "sha=$product_sha" >> "$GITHUB_OUTPUT"
+          git log -1 --format=%b > "$RUNNER_TEMP/candidate-tests.json"
+          echo "Control commit $(git rev-parse HEAD^1)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Product commit $product_sha" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Checkout merged product
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ steps.request.outputs.sha }}
+          path: product
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: product/package-lock.json
+
+      - name: Cache Electron downloads
+        if: matrix.target == 'windows-x64'
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cache/electron
+            ~/.cache/electron-builder
+          key: electron-${{ runner.os }}-${{ hashFiles('product/package-lock.json') }}
+          restore-keys: |
+            electron-${{ runner.os }}-
+
+      - name: Install dependencies and verify patches
+        working-directory: product
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: ${{ matrix.target == 'android-arm64' && '1' || '' }}
+        run: |
+          set -euo pipefail
+          node ../control/dwyanewang/prepare-patched-dependencies.mjs validate --root "$PWD"
+          npm install --include=dev 2>&1 | tee "$RUNNER_TEMP/npm-install.log"
+          node ../control/dwyanewang/prepare-patched-dependencies.mjs check-install-log --log "$RUNNER_TEMP/npm-install.log"
+          node ../control/dwyanewang/prepare-patched-dependencies.mjs verify --root "$PWD"
+
+      - name: Check formatting and lint
+        if: matrix.target == 'windows-x64'
+        working-directory: product
+        run: |
+          npm run format:check
+          npm run lint
+
+      - name: Build server, CLI and audio
+        if: matrix.target == 'windows-x64'
+        working-directory: product
+        run: |
+          npm run build:server
+          npm run build --workspace=@getpaseo/expo-two-way-audio
+          test -s packages/server/dist/server/server/exports.js
+          test -s packages/cli/dist/index.js
+
+      - name: Check types and run selected regression tests
+        if: matrix.target == 'windows-x64'
+        working-directory: product
+        run: |
+          node ../control/dwyanewang/refresh-expo-router-types.mjs --root "$PWD"
+          npm run typecheck
+          python3 -B ../control/dwyanewang/candidate_tests.py < "$RUNNER_TEMP/candidate-tests.json"
+
+      - name: Export Electron renderer
+        if: matrix.target == 'windows-x64'
+        working-directory: product/packages/app
+        env:
+          PASEO_WEB_PLATFORM: electron
+        run: |
+          npx expo export --platform web
+          test -s dist/index.html
+
+      - name: Build Electron main and package Windows x64
+        if: matrix.target == 'windows-x64'
+        working-directory: product
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+          ELECTRON_BUILDER_COMPRESSION_LEVEL: "3"
+        run: |
+          npm run build:main --workspace=@getpaseo/desktop
+          test -s packages/desktop/dist/main.js
+          node ../control/dwyanewang/package-windows.mjs "$PWD"
+
+      - name: Verify Windows archive
+        if: matrix.target == 'windows-x64'
+        working-directory: product/packages/desktop/release
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('../package.json').version")
+          zip="Paseo-Setup-$version-x64.zip"
+          unzip -tq "$zip" Paseo.exe resources/app.asar resources/app-dist/index.html
+          mkdir "$GITHUB_WORKSPACE/artifact"
+          mv "$zip" "$GITHUB_WORKSPACE/artifact/"
+
+      - name: Set up Java for Android
+        if: matrix.target == 'android-arm64'
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Build app dependencies and generate Android project
+        if: matrix.target == 'android-arm64'
+        working-directory: product
+        run: |
+          npm run build:app-deps
+          (cd packages/app && APP_VARIANT=production npx expo prebuild --platform android --no-install)
+          node ../control/dwyanewang/configure-android-build.mjs --build-root "$PWD" --metro-workers 2 --hermes-profile local-balanced
+
+      - name: Bundle JavaScript and assemble Android ARM64 release
+        if: matrix.target == 'android-arm64'
+        working-directory: product/packages/app/android
+        env:
+          APP_VARIANT: production
+          NODE_ENV: production
+        run: |
+          set -euo pipefail
+          common=(--console=plain --no-daemon --no-parallel -PreactNativeArchitectures=arm64-v8a)
+          # Keep the Hermes memory peak separate from native compilation.
+          ./gradlew :app:createBundleReleaseJsAndAssets --rerun "${common[@]}" --max-workers=1 \
+            "-Dorg.gradle.jvmargs=-Xmx2g -XX:MaxMetaspaceSize=768m"
+          mapfile -t bundles < <(find app/build/generated/assets -type f -name index.android.bundle -size +0c)
+          test "${#bundles[@]}" -eq 1
+          ./gradlew :app:assembleRelease "${common[@]}" --max-workers=2 \
+            "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1024m" | tee "$RUNNER_TEMP/assemble.log"
+          grep -Fx '> Task :app:createBundleReleaseJsAndAssets UP-TO-DATE' "$RUNNER_TEMP/assemble.log"
+
+      - name: Verify Android package and signing certificate
+        if: matrix.target == 'android-arm64'
+        working-directory: product/packages/app
+        run: |
+          set -euo pipefail
+          apk=android/app/build/outputs/apk/release/app-release.apk
+          unzip -tq "$apk" AndroidManifest.xml assets/index.android.bundle 'lib/arm64-v8a/*.so'
+          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
+          "$apksigner" verify --print-certs "$apk"
+          version=$(node -p "require('./package.json').version")
+          mkdir "$GITHUB_WORKSPACE/artifact"
+          mv "$apk" "$GITHUB_WORKSPACE/artifact/Paseo-$version-arm64-v8a.apk"
+
+      - name: Record version, commit and SHA256
+        id: archive
+        working-directory: artifact
+        run: |
+          set -euo pipefail
+          sha256sum ./* > SHA256SUMS.txt
+          cat SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
+          version=$(node -p "require('../product/package.json').version")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git -C ../product rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload verified package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: paseo-${{ matrix.target }}-${{ steps.archive.outputs.version }}-${{ steps.archive.outputs.sha }}
+          path: artifact/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

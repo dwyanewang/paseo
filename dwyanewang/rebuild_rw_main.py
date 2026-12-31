@@ -165,7 +165,7 @@ class Rebuild:
             frozen_inputs(self.root, self.opt.frozen, [(entry["name"], entry["head"]) for entry in self.overlays])
         if self.opt.actions:
             need(self.control != self.root, "GitHub builds require a separate product worktree")
-            need((self.control / ".github/workflows/build-paseo-windows.yml").is_file(), "missing Windows workflow")
+            need((self.control / ".github/workflows/build-paseo.yml").is_file(), "missing Paseo build workflow")
             if not self.index.exists():
                 for name, local in [("rw-base", self.base_before), ("rw-main", self.target_before)]:
                     remote = tip(self.root, "refs/remotes/origin/" + name)
@@ -484,7 +484,7 @@ class Rebuild:
     def build_tag(self, target):
         # A tag-only commit keeps both inputs reachable even after rw-main is rebuilt.
         # Its tree is the control checkout, and its message carries the Linux test list.
-        tag = f"build-paseo/windows/{self.opt.run_id}/{target}"
+        tag = f"build-paseo/clients/{self.opt.run_id}/{target}"
         ref = "refs/tags/" + tag
         tree = tip(self.control, self.control_head + "^{tree}")
         request = tip(self.control, ref)
@@ -495,7 +495,7 @@ class Rebuild:
             if self.operation:
                 plan = select_tests(self.root, self.operation, self.target_before, "Linux")
                 tests = [test["file"] for test in plan.chosen]
-            message = f"Build Windows x64 {target[:9]} ({self.opt.run_id})\n\n{json.dumps(tests)}\n"
+            message = f"Build Windows x64 and Android ARM64 {target[:9]} ({self.opt.run_id})\n\n{json.dumps(tests)}\n"
             request = command(self.control, "git", ["commit-tree", tree, "-p", self.control_head, "-p", target], input=message.encode()).stdout.decode().strip()
             git(self.control, "tag", "--no-sign", tag, request)
         emit(PASEO_BUILD_TAG=tag, PASEO_BUILD_REQUEST_COMMIT=request, PASEO_BUILD_PRODUCT_COMMIT=target)
