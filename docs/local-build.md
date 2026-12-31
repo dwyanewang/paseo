@@ -22,8 +22,18 @@ $paseoPython = "$env:USERPROFILE/.cache/codex-runtimes/codex-primary-runtime/dep
 $paseoProduct = (Resolve-Path ../paseo-product).Path
 $paseoRun = [guid]::NewGuid().ToString('N')
 $paseoArgs = @('--github-actions', '--build-root', $paseoProduct, '--run-id', $paseoRun)
+# 首次调用可能直接推送请求，先准备下文的中文发行说明。
 & $paseoPython -X utf8 -B dwyanewang/prepare_rw_main_for_build.py @paseoArgs
 ```
+
+从已公开的 `personal-v…-build.N` 中按运行序号选上一版，跳过草稿和预发布。检查其标签指向的
+产品提交、上游区间和本次个人分支改动。核对新增功能、修复的症状、平台和升级影响，参考
+上游 `CHANGELOG.zh-CN.md` 中实际合入的 PR。将简明中文摘要写入产品目录
+`.dev/build-paseo-runs/<run-id>/release-notes.md`，UTF-8，第一行仅写上一版完整标签，
+余下为公开 Markdown 正文。合并中发生变化时在续跑前更新，修复重试时在新请求目录重新核对。
+同份产品源码重打包时写明打包原因和是否需要更新，保留具体变化的来源链接。发布任务会核对
+上一版标签，缺少摘要或期间已有其他版本发布时自动对比两个产品提交，优先引用匹配的中文
+更新条目，未收录的变更使用提交标题。构建信息和安装说明自动折叠。
 
 默认同步最新 upstream/main。指定上游基线时首次追加 `--main-commit SHA`。下文的冻结快照、
 清单、语义审查、冲突证据、续跑和 lifecycle 规则同样适用。Windows 直接用同一 Python

@@ -531,6 +531,12 @@ class Rebuild:
                  "build tag already exists with different inputs")
         else:
             metadata = dict(main=self.main, tests=self.request_tests(previous))
+            notes = self.root / ".dev/build-paseo-runs" / self.opt.run_id / "release-notes.md"
+            if notes.is_file():
+                heading, _, body = notes.read_text(encoding="utf-8-sig").partition("\n")
+                need(re.fullmatch(r"personal-v[0-9][0-9A-Za-z.-]*-build\.\d+", heading.strip()) and body.strip(),
+                     "release-notes.md requires the previous personal tag on line one and a Markdown summary")
+                metadata["release_notes"] = dict(base=heading.strip(), body=body.strip())
             # Keep the two pinned inputs first. The third parent makes the shared
             # Actions branch fast-forward only, including rebuilds of the same product.
             parents = ["-p", self.control_head, "-p", target]

@@ -12,6 +12,8 @@ description: /build-paseo 在本机合并、审查并解决冲突，默认由 Gi
 定向测试路径写入本次请求的 `source-tests.txt`。由 Actions 安装依赖、编译、检查格式、lint、
 类型和回归测试。下方 Linux 流程中的源 worktree 安装、编译和本地快检仅适用于本地构建。
 已提交请求需要修复时，用新 ID 和相同上游 SHA，保留运行中的 Android 任务。
+每次开始 prepare 前查上一份已公开的个人 Release。按文档把本次面向用户的中文更新摘要写入
+请求目录的 `release-notes.md`，审查或解决冲突后在续跑前修订。重打包时说明原因和更新建议。
 跟踪本次请求到双端构建和 `publish-release` 完成，核对发行标签的产品 SHA 和三个附件，
 给出公开 Release、APK、ZIP、校验文件和 Actions 链接。
 只要求合并时按用户要求停在提交构建请求之前。

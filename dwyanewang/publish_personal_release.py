@@ -3,11 +3,12 @@ import hashlib
 import json
 import os
 import re
-import subprocess
 import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+from personal_release_notes import git, previous_release, release_notes
 
 
 def check(condition, message):
@@ -67,25 +68,13 @@ def packages(directory, product):
     return version, files
 
 
-def publish(directory, product, upstream, manifest):
+def publish(directory, product, upstream, manifest, reviewed=None):
     check(all(re.fullmatch("[a-f0-9]{40}", sha) for sha in (product, upstream)), "Invalid pinned commit")
     version, files = packages(directory, product)
     number = int(os.environ["GITHUB_RUN_NUMBER"])
     tag = f"personal-v{version}-build.{number}"
     repo = "https://github.com/" + os.environ["GITHUB_REPOSITORY"]
     run = f"{repo}/actions/runs/{int(os.environ['GITHUB_RUN_ID'])}"
-    branches = [line.split("#")[0].strip() for line in manifest.read_text(encoding="utf8").splitlines()]
-    overlays = "、".join(f"`{name}`" for name in branches if name) or "无"
-    notes = f"""个人构建，包含 `rw-base` 和本次叠加的功能分支。
-
-- 上游基线 [{upstream[:9]}](https://github.com/getpaseo/paseo/commit/{upstream})
-- 产品提交 [{product[:9]}]({repo}/commit/{product})
-- 功能分支 {overlays}
-- [构建记录 #{number}]({run})
-
-Windows x64 请解压 ZIP 后运行 Paseo.exe。Android ARM64 请下载 APK，使用 Expo 模板调试证书签名。
-
-下载 `SHA256SUMS.txt` 后可用 PowerShell 的 `Get-FileHash -Algorithm SHA256` 核对文件。"""
     title = f"Paseo {version} · Personal Build #{number}"
     ref = api(f"/git/ref/tags/{tag}")
     check(not ref or ref["object"]["sha"] == product, f"Tag {tag} points to another commit")
@@ -94,6 +83,9 @@ Windows x64 请解压 ZIP 后运行 Paseo.exe。Android ARM64 请下载 APK，�
         # Drafts can be absent from the by-tag endpoint, even for the author.
         release = next((r for r in api("/releases?per_page=100") if r["tag_name"] == tag), None)
     if not release:
+        previous = previous_release(api, number)
+        notes = release_notes(repo, number, run, product, upstream, manifest.read_text(encoding="utf8"),
+                              previous, reviewed)
         release = api("/releases", "POST", dict(tag_name=tag, target_commitish=product, name=title,
                                                body=notes, draft=True, prerelease=False))
     check(release["target_commitish"] == product and run in release["body"], "Release belongs to another request")
@@ -123,9 +115,7 @@ Windows x64 请解压 ZIP 后运行 Paseo.exe。Android ARM64 请下载 APK，�
 
 
 if __name__ == "__main__":
-    def git(*args):
-        return subprocess.check_output(["git", *args], text=True).strip()
-
     check(git("rev-parse", "HEAD") == os.environ["GITHUB_SHA"], "Unpinned build request")
     metadata = json.loads(git("log", "-1", "--format=%b"))
-    publish(Path(sys.argv[1]), git("rev-parse", "HEAD^2"), metadata["main"], Path("dwyanewang/rw-main-branches.txt"))
+    publish(Path(sys.argv[1]), git("rev-parse", "HEAD^2"), metadata["main"],
+            Path("dwyanewang/rw-main-branches.txt"), metadata.get("release_notes"))
