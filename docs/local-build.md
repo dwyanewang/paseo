@@ -34,19 +34,27 @@ $paseoArgs = @('--github-actions', '--build-root', $paseoProduct, '--run-id', $p
   退出 4 时检查、提交并推送清单，随后原 ID 加 `--no-fetch` 续跑，省去已经接受的参数。
 - 退出 5 或 6 时在指定 operation worktree 处理冲突、暂存、补齐 conflict-review.tsv，
   按下文恢复。候选测试按照 Linux runner 选择，超过 32 项仍按下文审查选择文件。
-- 提交时原子推送 rw-base、rw-main 和 `build-paseo/clients/<run-id>/<产品完整 SHA>` 标签。
-  标签专用提交的目录来自控制分支，第一父是控制提交，第二父是合并结果，提交正文为测试路径列表。
-  普通清单推送不会触发打包。中断后同一 ID 续跑复用标签。代码未变时也可用新 ID 重打。
+- 提交时原子推送 rw-base、rw-main、构建分支 `build-paseo/clients` 和指向同一请求的
+  `build-paseo/clients/<run-id>/<产品完整 SHA>` 标签。只有构建分支的推送会触发打包。
+  请求的目录来自控制分支，第一父是控制提交，第二父是产品提交，第三父（如有）是上次请求，
+  使构建分支可以快进。标题是标签名，正文为测试路径列表。中断后同一 ID 续跑复用标签。
+  代码未变时也可用新 ID 重打。
 - `PASEO_PREFLIGHT_STATUS=submitted` 仅表示已推送。按 `PASEO_BUILD_REQUEST_COMMIT` 查询
   `GET /repos/dwyanewang/paseo/actions/runs?head_sha=<SHA>`，跟踪 build-paseo.yml 到终态。
   两个独立的 Ubuntu runner 验证同一产品提交和补丁。Windows 任务执行格式、lint、typecheck、
   选中的回归测试、Electron 导出和交叉打包。Android 任务用 JDK 21、Expo prebuild 和 Gradle
   分两段打包 arm64-v8a Release，校验 JS bundle、原生库及 APK 签名。沿用本地构建的 Expo
   模板调试签名和 `sh.paseo` 包名。覆盖安装要求新旧 APK 签名一致。
+- GitHub 按 ref 隔离缓存。保持固定构建分支以跨请求复用 npm、Electron 和 Gradle 缓存。
+  `setup-gradle` 在这个非默认分支上显式允许写入，两段 Gradle 命令都启用 `--build-cache`。
+  第一段强制生成当次 JS bundle（Metro 3 workers，Gradle 1 worker），第二段要求 bundle
+  为 UP-TO-DATE（Gradle 3 workers）。两段每分钟输出进度，在 Actions 摘要记录耗时、
+  整台 runner 的 CPU、内存、可用磁盘采样和 Gradle 任务统计。用不同 ID、同一产品 SHA
+  连续构建时，等第一轮缓存保存完成后再提交第二轮，比较 from cache 数量和总耗时。
 - 单端失败时另一端继续执行。按失败步骤定位并修复后用新 ID 构建。同一提交可在 Actions 页面
   Re-run failed jobs。确认对应 run 成功且两个 Artifact 都存在后，报告上游和产品 SHA、
   运行链接、两个下载链接及保留期。ZIP 和 APK 各附 SHA256SUMS.txt，默认保留 14 天。
-- 推送后持续查不到 run 时，先核实远端标签和 Actions 设置。若 GitHub 返回
+- 推送后持续查不到 run 时，先核实远端构建分支、标签和 Actions 设置。若 GitHub 返回
   `422 Actions has been disabled for this repository.`，即使权限 API 显示 `enabled: true`，
   也要报告阻塞和 GitHub 请求 ID，请仓库所有者联系 GitHub Support 复核。
   恢复后使用新请求 ID 和原 `--main-commit` 重新触发，核对产品 SHA。

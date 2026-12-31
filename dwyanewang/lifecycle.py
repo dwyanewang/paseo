@@ -9,6 +9,9 @@ import time
 import uuid
 from pathlib import Path
 
+BUILD_BRANCH = "build-paseo/clients"
+RESERVED_BRANCHES = {"main", "rw-base", "rw-main", "chore/build-paseo", BUILD_BRANCH}
+
 if os.name == "nt":
     import msvcrt
 

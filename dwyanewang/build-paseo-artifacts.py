@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 from types import SimpleNamespace
-from lifecycle import (ControlError as BuildError, need, read_state,
+from lifecycle import (ControlError as BuildError, RESERVED_BRANCHES, need, read_state,
                        write_state as persist_state, same_repository, worktree_for)
 
 TOOLS = Path(__file__).resolve().parent
@@ -246,7 +246,7 @@ def initialize(opt):
     seen = set()
     for name in opt.branches:
         need(git(root, "check-ref-format", "--branch", name, check=True), f"invalid local branch: {name}")
-        need(name not in ("main", "rw-base", "rw-main", "chore/build-paseo"), f"local overlay uses a reserved branch: {name}")
+        need(name not in RESERVED_BRANCHES, f"local overlay uses a reserved branch: {name}")
         need(name not in seen, f"duplicate --local-branch value: {name}", 2)
         seen.add(name)
         need(git(root, "show-ref", "--verify", "--quiet", f"refs/heads/{name}", check=True), f"local overlay branch does not exist: {name}")

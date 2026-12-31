@@ -1,11 +1,11 @@
 name: Build Paseo (Windows & Android)
-run-name: Windows x64 + Android ARM64 · ${{ github.ref_name }}
+run-name: "Windows x64 + Android ARM64 · #${{ github.run_number }}"
 
-# /build-paseo pushes this request together with rw-base and rw-main. Its tree
-# is the control plane, its parents are the control and product commits.
+# A stable push ref lets independent requests share Actions caches. Each
+# request also has an immutable tag pointing to the exact same commit.
 on:
   push:
-    tags: ["build-paseo/clients/*/*"]
+    branches: [build-paseo/clients]
 
 permissions:
   contents: read
@@ -41,12 +41,15 @@ jobs:
         working-directory: control
         run: |
           set -euo pipefail
-          [[ "$GITHUB_REF_NAME" =~ ^build-paseo/clients/[a-zA-Z0-9_-]+/([a-f0-9]{40})$ ]]
+          tag=$(git log -1 --format=%s)
+          [[ "$tag" =~ ^build-paseo/clients/[a-zA-Z0-9_-]+/([a-f0-9]{40})$ ]]
           product_sha="${BASH_REMATCH[1]}"
           test "$(git rev-parse HEAD^2)" = "$product_sha"
           test "$(git rev-parse HEAD^{tree})" = "$(git rev-parse HEAD^1^{tree})"
+          test "$(git ls-remote --refs origin "refs/tags/$tag" | cut -f1)" = "$GITHUB_SHA"
           echo "sha=$product_sha" >> "$GITHUB_OUTPUT"
           git log -1 --format=%b > "$RUNNER_TEMP/candidate-tests.json"
+          echo "Request $tag" >> "$GITHUB_STEP_SUMMARY"
           echo "Control commit $(git rev-parse HEAD^1)" >> "$GITHUB_STEP_SUMMARY"
           echo "Product commit $product_sha" >> "$GITHUB_STEP_SUMMARY"
 
@@ -154,7 +157,15 @@ jobs:
         run: |
           npm run build:app-deps
           (cd packages/app && APP_VARIANT=production npx expo prebuild --platform android --no-install)
-          node ../control/dwyanewang/configure-android-build.mjs --build-root "$PWD" --metro-workers 2 --hermes-profile local-balanced
+          node ../control/dwyanewang/configure-android-build.mjs --build-root "$PWD" --metro-workers 3 --hermes-profile local-balanced
+
+      # Validate the generated wrapper and restore the last successful build's
+      # Gradle user home. Writes must be enabled on the dedicated request branch.
+      - name: Restore Gradle dependencies and task outputs
+        if: matrix.target == 'android-arm64'
+        uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
+        with:
+          cache-read-only: false
 
       # Keep the Hermes memory peak separate from native compilation.
       - name: Bundle Android JavaScript with Metro and Hermes
@@ -165,9 +176,12 @@ jobs:
           NODE_ENV: production
         run: |
           set -euo pipefail
-          ./gradlew :app:createBundleReleaseJsAndAssets --rerun --console=plain --no-daemon \
+          python3 "$GITHUB_WORKSPACE/control/dwyanewang/profile_actions_gradle.py" bundle \
+            ./gradlew :app:createBundleReleaseJsAndAssets --rerun --build-cache --console=plain --no-daemon \
             --no-parallel -PreactNativeArchitectures=arm64-v8a --max-workers=1 \
-            "-Dorg.gradle.jvmargs=-Xmx2g -XX:MaxMetaspaceSize=768m"
+            "-Dorg.gradle.jvmargs=-Xmx2g -XX:MaxMetaspaceSize=768m" | tee "$RUNNER_TEMP/bundle.log"
+          grep -Fx '> Task :app:createBundleReleaseJsAndAssets' "$RUNNER_TEMP/bundle.log"
+          awk '/^[0-9]+ actionable tasks?:/' "$RUNNER_TEMP/bundle.log" >> "$GITHUB_STEP_SUMMARY"
           mapfile -t bundles < <(find app/build/generated/assets -type f -name index.android.bundle -size +0c)
           test "${#bundles[@]}" -eq 1
 
@@ -177,10 +191,12 @@ jobs:
         env: *android-release
         run: |
           set -euo pipefail
-          ./gradlew :app:assembleRelease --console=plain --no-daemon \
-            --no-parallel -PreactNativeArchitectures=arm64-v8a --max-workers=2 \
+          python3 "$GITHUB_WORKSPACE/control/dwyanewang/profile_actions_gradle.py" assemble \
+            ./gradlew :app:assembleRelease --build-cache --console=plain --no-daemon \
+            --no-parallel -PreactNativeArchitectures=arm64-v8a --max-workers=3 \
             "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1024m" | tee "$RUNNER_TEMP/assemble.log"
           grep -Fx '> Task :app:createBundleReleaseJsAndAssets UP-TO-DATE' "$RUNNER_TEMP/assemble.log"
+          awk '/^[0-9]+ actionable tasks?:/' "$RUNNER_TEMP/assemble.log" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify Android package and signing certificate
         if: matrix.target == 'android-arm64'

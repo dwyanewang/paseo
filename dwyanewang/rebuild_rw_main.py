@@ -11,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from candidate_tests import run_candidate_tests, select_tests
 from lifecycle import (
-    ControlError, atomic_write, clean, clean_branch, command, contains, emit,
+    BUILD_BRANCH, RESERVED_BRANCHES, ControlError, atomic_write, clean, clean_branch, command, contains, emit,
     frozen_inputs, git, interrupt, invoke, load_operation, lock, main, need,
     object_hash, prefixed, read_state, remove_worktree, same_repository, stage,
     state_text, tip, worktree_for, write_state,
@@ -63,7 +63,7 @@ def reviewed_overlays(control, main_head):
             continue
         need(command(control, "git", ["check-ref-format", "--branch", name], allow_failure=True).returncode == 0, f"invalid branch in manifest: {name}")
         need(name not in seen, f"duplicate branch in manifest: {name}")
-        need(name not in ["main", "rw-base", "rw-main", "chore/build-paseo"], f"manifest contains a reserved branch: {name}")
+        need(name not in RESERVED_BRANCHES, f"manifest contains a reserved branch: {name}")
         head = tip(control, "refs/heads/" + name)
         need(head, f"missing local branch from manifest: {name}")
         reviewed_main = re.search(r"#\s*reviewed-main:([0-9a-f]{40})(?:\s|$)", line)
@@ -481,25 +481,36 @@ class Rebuild:
         clean(self.root)
         interrupt("PASEO_TEST_INTERRUPT_AFTER_CAPABILITY_CHECKS", "1", 97)
 
-    def build_tag(self, target):
-        # A tag-only commit keeps both inputs reachable even after rw-main is rebuilt.
-        # Its tree is the control checkout, and its message carries the Linux test list.
-        tag = f"build-paseo/clients/{self.opt.run_id}/{target}"
+    def build_request(self, target):
+        tag = f"{BUILD_BRANCH}/{self.opt.run_id}/{target}"
         ref = "refs/tags/" + tag
         tree = tip(self.control, self.control_head + "^{tree}")
         request = tip(self.control, ref)
+        previous = tip(self.control, "refs/remotes/origin/" + BUILD_BRANCH)
         if request:
-            need(git(self.control, "show", "-s", "--format=%T %P", request) == f"{tree} {self.control_head} {target}", "build tag already exists with different inputs")
+            inputs = git(self.control, "show", "-s", "--format=%T %P", request).split()
+            need(inputs[:3] == [tree, self.control_head, target] and len(inputs) in (3, 4),
+                 "build tag already exists with different inputs")
         else:
             tests = []
             if self.operation:
                 plan = select_tests(self.root, self.operation, self.target_before, "Linux")
                 tests = [test["file"] for test in plan.chosen]
-            message = f"Build Windows x64 and Android ARM64 {target[:9]} ({self.opt.run_id})\n\n{json.dumps(tests)}\n"
-            request = command(self.control, "git", ["commit-tree", tree, "-p", self.control_head, "-p", target], input=message.encode()).stdout.decode().strip()
+            # Keep the two pinned inputs first. The third parent makes the shared
+            # Actions branch fast-forward only, including rebuilds of the same product.
+            parents = ["-p", self.control_head, "-p", target]
+            if previous:
+                parents.extend(["-p", previous])
+            message = f"{tag}\n\n{json.dumps(tests)}\n"
+            request = command(self.control, "git", ["commit-tree", tree, *parents], input=message.encode()).stdout.decode().strip()
             git(self.control, "tag", "--no-sign", tag, request)
         emit(PASEO_BUILD_TAG=tag, PASEO_BUILD_REQUEST_COMMIT=request, PASEO_BUILD_PRODUCT_COMMIT=target)
-        return ref
+        # An interrupted publication can be resumed after another request has run.
+        # Never move the trigger backwards or re-trigger a published tag.
+        refs = [ref + ":" + ref]
+        if not previous or not contains(self.control, request, previous):
+            refs.append(request + ":refs/heads/" + BUILD_BRANCH)
+        return refs
 
     def push(self, base, target):
         op = self.operation
@@ -507,7 +518,7 @@ class Rebuild:
         target_lease = op["operation_remote_target_before"] if op else tip(self.root, "refs/remotes/origin/rw-main")
         refs = [base + ":refs/heads/rw-base", target + ":refs/heads/rw-main"]
         if self.opt.actions:
-            refs.append(self.request_tag + ":" + self.request_tag)
+            refs.extend(self.request_refs)
         git(self.root, "push", "--atomic", "--force-with-lease=refs/heads/rw-base:" + base_lease, "--force-with-lease=refs/heads/rw-main:" + target_lease, "origin", *refs)
 
     def result(self, rebuilt):
@@ -627,7 +638,7 @@ class Rebuild:
                     self.readiness()
             self.verify_candidate()
             if self.opt.actions:
-                self.request_tag = self.build_tag(tip(self.root, "HEAD"))
+                self.request_refs = self.build_request(tip(self.root, "HEAD"))
             if unchanged:
                 if self.opt.push:
                     self.push(self.base_head, self.target_before)

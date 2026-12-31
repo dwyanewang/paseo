@@ -7,7 +7,7 @@ import shutil
 import sys
 import tempfile
 from types import SimpleNamespace as State
-from lifecycle import (atomic_write, command, contains, frozen_inputs, git,
+from lifecycle import (RESERVED_BRANCHES, atomic_write, command, contains, frozen_inputs, git,
                        main as run_control, need, object_hash, stage, tip)
 
 MANIFEST = "dwyanewang/rw-main-branches.txt"
@@ -112,7 +112,7 @@ def query_prs(numbers):
 
 def source_branch(name):
     need(check("check-ref-format", "--branch", name), f"invalid branch: {name}")
-    need(name not in ("main", "rw-base", "rw-main", "chore/build-paseo"), f"reserved branch cannot be added: {name}")
+    need(name not in RESERVED_BRANCHES, f"reserved branch cannot be added: {name}")
     local, remote = (tip(ROOT, prefix + name) for prefix in ("refs/heads/", "refs/remotes/origin/"))
     need(local, f"missing local branch: {name}")
     need(remote, f"missing origin branch: {name} (run git fetch origin)")
