@@ -35,7 +35,7 @@ $paseoArgs = @('--github-actions', '--build-root', $paseoProduct, '--run-id', $p
 - 退出 5 或 6 时在指定 operation worktree 处理冲突、暂存、补齐 conflict-review.tsv，
   按下文恢复。候选测试按照 Linux runner 选择，超过 32 项仍按下文审查选择文件。
 - 提交时原子推送 rw-base、rw-main 和 `build-paseo/windows/<run-id>/<产品完整 SHA>` 标签。
-  标签专用提交的目录来自控制分支，第一父是控制提交，第二父是合并结果，消息为测试路径列表。
+  标签专用提交的目录来自控制分支，第一父是控制提交，第二父是合并结果，提交正文为测试路径列表。
   普通清单推送不会触发打包。中断后同一 ID 续跑复用标签。代码未变时也可用新 ID 重打。
 - `PASEO_PREFLIGHT_STATUS=submitted` 仅表示已推送。按 `PASEO_BUILD_REQUEST_COMMIT` 查询
   `GET /repos/dwyanewang/paseo/actions/runs?head_sha=<SHA>`，跟踪 build-paseo-windows.yml
@@ -43,6 +43,11 @@ $paseoArgs = @('--github-actions', '--build-root', $paseoProduct, '--run-id', $p
   失败时按失败步骤定位并修复，产品分支已推送，修复后用新 ID 构建。单纯重试同一提交可在
   Actions 页面 Re-run jobs。只有对应 run 成功且 Artifact 存在才交付，报告上游和产品 SHA、
   运行链接、Artifact 下载链接及保留期。ZIP 旁附 SHA256SUMS.txt，默认保留 14 天。
+- 推送后持续查不到 run 时，先核实远端标签和 Actions 设置。若 GitHub 返回
+  `422 Actions has been disabled for this repository.`，即使权限 API 显示 `enabled: true`，
+  也要报告阻塞和 GitHub 请求 ID，请仓库所有者联系 GitHub Support 复核。
+  恢复后使用新请求 ID 和原 `--main-commit` 重新触发，核对产品 SHA。
+  [GitHub Actions 仓库权限说明](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository#managing-github-actions-permissions-for-your-repository)
 
 ## Linux 本地构建
 
