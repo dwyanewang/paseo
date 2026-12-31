@@ -4,7 +4,6 @@ import { Fragment, type ReactNode, useCallback, useEffect, useMemo, useState } f
 import { Pressable, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import X from "lucide-react-native/icons/x";
 import { useTranslation } from "react-i18next";
 import type { AttachmentMetadata } from "@/attachments/types";
 import {
@@ -12,6 +11,10 @@ import {
   useAttachmentPreviewUrl,
 } from "@/attachments/use-attachment-preview-url";
 import { useRetainedPanelActive } from "@/components/retained-panel";
+import { FLOATING_RAIL } from "@/components/ui/floating-control";
+import { Icon } from "@/components/ui/icon";
+import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
+import { ToolbarChrome, ToolbarPill } from "@/components/ui/toolbar-chrome";
 import { isNative, isWeb } from "@/constants/platform";
 import { SPACING } from "@/styles/theme";
 import { WindowChromeRootRegion } from "@/utils/desktop-window";
@@ -19,12 +22,12 @@ import { ImagePreview } from "@/components/image-preview/view";
 import { ToastProvider } from "@/contexts/toast-context";
 import { getFileNameFromPath } from "@/attachments/utils";
 import type { ViewportSize } from "@/components/zoomable-viewport/geometry";
-import { useGlobalOverlayLayer } from "@/lib/overlay-root";
+import { OverlayLayerProvider, useGlobalOverlayLayer } from "@/lib/overlay-root";
 import { WindowSafeArea } from "@/window-layout";
 
 export type ImageLightboxSource =
   | { type: "attachment"; metadata: AttachmentMetadata }
-  | { type: "uri"; uri: string; contentSize?: ViewportSize };
+  | { type: "uri"; uri: string; contentSize?: ViewportSize; suggestedFileName?: string | null };
 
 interface AttachmentLightboxProps {
   source: ImageLightboxSource | null;
@@ -32,16 +35,38 @@ interface AttachmentLightboxProps {
 }
 
 const ModalToastRoot = isNative ? ToastProvider : Fragment;
+
+function LightboxTopRow({ label, onClose }: { label: string; onClose: () => void }) {
+  return (
+    <View pointerEvents="box-none" style={styles.topRow} testID="attachment-lightbox-top-row">
+      <ToolbarChrome bareChromeScope="header-island">
+        <ToolbarPill testID="attachment-lightbox-close-pill">
+          <LightboxCloseButton label={label} onClose={onClose} />
+        </ToolbarPill>
+      </ToolbarChrome>
+    </View>
+  );
+}
+
 const LIGHTBOX_FIT = { padding: SPACING[4], maxWidth: 960, maxHeight: 640 };
 
+function LightboxCloseButton({ label, onClose }: { label: string; onClose: () => void }) {
+  return (
+    <ToolbarButton size="large" label={label} onPress={onClose} testID="attachment-lightbox-close">
+      <Icon name="close" bareTone="onDarkBackdrop" />
+    </ToolbarButton>
+  );
+}
+
 export function AttachmentLightbox({ source, onClose }: AttachmentLightboxProps) {
-  const { t } = useTranslation();
   const metadata = source?.type === "attachment" ? source.metadata : null;
   const attachmentPreview = useAttachmentPreviewUrl(metadata);
   const image: AttachmentPreviewUrl =
     source?.type === "uri" ? { status: "ready", url: source.uri } : attachmentPreview;
   const url = image.status === "ready" ? image.url : null;
   const contentSize = source?.type === "uri" ? source.contentSize : undefined;
+  const suggestedFileName =
+    source?.type === "attachment" ? source.metadata.fileName : source?.suggestedFileName;
   const [errored, setErrored] = useState(false);
   const failed = errored || image.status === "failed";
   const panelActive = useRetainedPanelActive();
@@ -76,77 +101,105 @@ export function AttachmentLightbox({ source, onClose }: AttachmentLightboxProps)
     onKeyDown: handleOverlayKeyDown,
   });
 
-  const actions = useMemo(
-    () => [
-      {
-        icon: X,
-        label: t("message.attachments.closeImage"),
-        onPress: onClose,
-        testID: "attachment-lightbox-close",
-      },
-    ],
-    [onClose, t],
-  );
-
   const handleImageError = useCallback(() => setErrored(true), []);
 
   if (!open) {
     return null;
   }
 
+  const body = (
+    <LightboxModalBody
+      metadata={metadata}
+      contentSize={contentSize}
+      failed={failed}
+      onClose={onClose}
+      onImageError={handleImageError}
+      suggestedFileName={suggestedFileName}
+      url={url}
+    />
+  );
   return (
-    <Modal transparent animationType="fade" statusBarTranslucent visible onRequestClose={onClose}>
-      <View style={styles.root}>
-        {/* The modal draws over the whole window: its insets are the window's, not the ones left
-            where the image was opened (inside a sheet tab, the bottom one is already spent). */}
-        <LightboxModalContext>
-          <WindowChromeRootRegion corners="both">
-            <View ref={overlayHandle.ref} tabIndex={isWeb ? -1 : undefined} style={styles.root}>
-              <Pressable
-                testID="attachment-lightbox-backdrop"
-                tabIndex={isWeb ? -1 : undefined}
-                accessibilityRole="button"
-                accessibilityLabel={t("message.attachments.dismissImage")}
-                onPress={onClose}
-                style={styles.backdrop}
-              />
-              <LightboxImageArea>
-                {failed ? (
-                  <Text style={styles.errorText}>{t("message.attachments.imageLoadFailed")}</Text>
-                ) : null}
-                {!failed && url ? (
-                  <ImagePreview
-                    attachment={metadata}
-                    fileName={metadata?.fileName ?? getFileNameFromPath(url) ?? "image"}
-                    accessibilityLabel={t("composer.attachments.openImage")}
-                    actions={actions}
-                    contentSize={contentSize}
-                    fit={LIGHTBOX_FIT}
-                    onError={handleImageError}
-                    onPressOutsideContent={onClose}
-                    style={styles.imageViewport}
-                    testID="attachment-lightbox"
-                    uri={url}
-                  />
-                ) : null}
-              </LightboxImageArea>
-            </View>
-          </WindowChromeRootRegion>
-        </LightboxModalContext>
-      </View>
-    </Modal>
+    <OverlayLayerProvider layer={modalLayer}>
+      <Modal transparent animationType="fade" statusBarTranslucent visible onRequestClose={onClose}>
+        <View style={styles.root}>
+          {/* The modal draws over the whole window: its insets are the window's, not the ones left
+              where the image was opened (inside a sheet tab, the bottom one is already spent). */}
+          <WindowSafeArea>
+            <ModalToastRoot>
+              <WindowChromeRootRegion corners="both">
+                <View ref={overlayHandle.ref} tabIndex={isWeb ? -1 : undefined} style={styles.root}>
+                  {body}
+                </View>
+              </WindowChromeRootRegion>
+            </ModalToastRoot>
+          </WindowSafeArea>
+        </View>
+      </Modal>
+    </OverlayLayerProvider>
   );
 }
 
-function LightboxModalContext({ children }: { children: ReactNode }) {
+function LightboxModalBody({
+  metadata,
+  contentSize,
+  failed,
+  onClose,
+  onImageError,
+  suggestedFileName,
+  url,
+}: {
+  metadata: AttachmentMetadata | null;
+  contentSize: ViewportSize | undefined;
+  failed: boolean;
+  onClose: () => void;
+  onImageError: () => void;
+  suggestedFileName: string | null | undefined;
+  url: string | null;
+}) {
+  const { t } = useTranslation();
   return (
-    <WindowSafeArea>
-      <ModalToastRoot>{children}</ModalToastRoot>
-    </WindowSafeArea>
+    <>
+      <Pressable
+        testID="attachment-lightbox-backdrop"
+        tabIndex={isWeb ? -1 : undefined}
+        accessibilityRole="button"
+        accessibilityLabel={t("message.attachments.dismissImage")}
+        onPress={onClose}
+        style={styles.backdrop}
+      />
+      <LightboxImageArea closeLabel={t("message.attachments.closeImage")} onClose={onClose}>
+        {failed ? (
+          <Text style={styles.errorText}>{t("message.attachments.imageLoadFailed")}</Text>
+        ) : null}
+        {!failed && url ? (
+          <ImagePreview
+            attachment={metadata}
+            fileName={suggestedFileName ?? getFileNameFromPath(url) ?? "image"}
+            accessibilityLabel={t("composer.attachments.openImage")}
+            contentSize={contentSize}
+            fit={LIGHTBOX_FIT}
+            onError={onImageError}
+            onPressOutsideContent={onClose}
+            style={styles.imageViewport}
+            suggestedFileName={suggestedFileName}
+            testID="attachment-lightbox"
+            uri={url}
+          />
+        ) : null}
+      </LightboxImageArea>
+    </>
   );
 }
 
-function LightboxImageArea({ children }: { children: ReactNode }) {
+function LightboxImageArea({
+  closeLabel,
+  onClose,
+  children,
+}: {
+  closeLabel: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
   const insets = useSafeAreaInsets();
   const style = useMemo(
     () => [
@@ -162,6 +215,7 @@ function LightboxImageArea({ children }: { children: ReactNode }) {
   );
   return (
     <View pointerEvents="box-none" style={style}>
+      <LightboxTopRow label={closeLabel} onClose={onClose} />
       <View pointerEvents="box-none" style={styles.imageArea}>
         {children}
       </View>
@@ -189,6 +243,14 @@ const styles = StyleSheet.create((theme) => ({
     left: 0,
     right: 0,
     bottom: 0,
+  },
+  topRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "flex-end",
+    paddingHorizontal: FLOATING_RAIL,
+    paddingTop: theme.spacing[2],
+    flexShrink: 0,
   },
   imageArea: {
     flex: 1,

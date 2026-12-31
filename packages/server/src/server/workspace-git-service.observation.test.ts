@@ -73,6 +73,7 @@ function createCheckoutFacts(cwd: string): CheckoutSnapshotFacts {
     comparisonBaseRef: null,
     branchRemoteName: null,
     branchMergeRef: null,
+    fetchRemotes: [],
     upstreamStatus: { state: "none" },
     pushTarget: null,
     pullRequestLookupTarget: { headRef: "main" },
@@ -363,7 +364,7 @@ describe("WorkspaceGitService metadata watch scoping", () => {
     });
     const runGitFetch = vi.fn(async () => ({
       changes: [],
-      error: null,
+      failures: [],
       remoteRefs: new Set(
         [...initialRefs.keys()]
           .filter((ref) => ref.startsWith("refs/remotes/"))
@@ -1236,7 +1237,7 @@ describe("WorkspaceGitService checkout observation", () => {
       observer?.onRefSnapshot("after");
       return {
         changes: [{ kind: "moved" as const, ref: "origin/main", beforeOid: "a", afterOid: "b" }],
-        error: null,
+        failures: [],
       };
     });
     const service = createService(watcher, {
@@ -1278,7 +1279,11 @@ describe("WorkspaceGitService checkout observation", () => {
     });
 
     expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(1);
-    expect(listener).toHaveBeenCalledTimes(1);
+    // The fetch finishing, then the refresh it caused.
+    expect(listener.mock.calls.map(([snapshot]) => snapshot.fetchState.status)).toEqual([
+      "idle",
+      "idle",
+    ]);
 
     subscription.unsubscribe();
     service.dispose();
@@ -1306,6 +1311,7 @@ describe("WorkspaceGitService checkout observation", () => {
         await releaseFetch.promise;
         observer.onRefSnapshot("after");
         return {
+          failures: [],
           changes: [
             {
               kind: "moved" as const,
@@ -1365,7 +1371,7 @@ describe("WorkspaceGitService checkout observation", () => {
           changes: [],
           nonRemoteRefsChanged: false,
           remoteRefs: new Set(["origin/main"]),
-          error: null,
+          failures: [],
         };
       });
       const service = createService(watcher, {
@@ -1424,7 +1430,7 @@ describe("WorkspaceGitService checkout observation", () => {
           nonRemoteRefsChanged: false,
           remoteRefs: new Set(["origin/main"]),
           allRefs: new Map([["refs/remotes/origin/main", "a".repeat(40)]]),
-          error: null,
+          failures: [],
         };
       }
       secondFetchStarted.resolve();
@@ -1436,7 +1442,7 @@ describe("WorkspaceGitService checkout observation", () => {
         nonRemoteRefsChanged: false,
         remoteRefs: new Set(["origin/main"]),
         allRefs: new Map([["refs/remotes/origin/main", "b".repeat(40)]]),
-        error: null,
+        failures: [],
       };
     });
     const service = createService(watcher, {
@@ -1496,7 +1502,7 @@ describe("WorkspaceGitService checkout observation", () => {
           changes: [{ kind: "moved" as const, ref: "origin/main", beforeOid: "a", afterOid: "b" }],
           nonRemoteRefsChanged: false,
           remoteRefs: new Set(["origin/main"]),
-          error: null,
+          failures: [],
         };
       }),
     });
@@ -1559,7 +1565,7 @@ describe("WorkspaceGitService checkout observation", () => {
             changes: [],
             nonRemoteRefsChanged: false,
             remoteRefs: new Set(["origin/main", "origin/load/00001"]),
-            error: null,
+            failures: [],
           };
         }),
       });
@@ -1623,7 +1629,7 @@ describe("WorkspaceGitService checkout observation", () => {
       }));
     const runGitFetch = vi.fn(async () => ({
       changes: [{ kind: "moved" as const, ref: "origin/main", beforeOid: "a", afterOid: "b" }],
-      error: null,
+      failures: [],
     }));
     const service = createService(watcher, {
       getCheckoutSnapshotFacts,
@@ -1697,7 +1703,7 @@ describe("WorkspaceGitService checkout observation", () => {
         observer?.onRefSnapshot("after");
         fetchSnapshotRead.resolve();
         await releaseFetch.promise;
-        return { changes: [], nonRemoteRefsChanged: false, error: null };
+        return { changes: [], nonRemoteRefsChanged: false, failures: [] };
       }),
     });
     const workspaceRuntimeStore = createWorkspaceRuntimeStore();
@@ -1746,6 +1752,7 @@ describe("WorkspaceGitService checkout observation", () => {
         comparisonBaseRef: null,
         branchRemoteName: null,
         branchMergeRef: null,
+        fetchRemotes: [],
         upstreamStatus: { state: "none" },
         pushTarget: null,
       };
@@ -1753,7 +1760,7 @@ describe("WorkspaceGitService checkout observation", () => {
     const runGitFetch = vi.fn(async () => ({
       changes: [],
       nonRemoteRefsChanged: false,
-      error: null,
+      failures: [],
     }));
     const service = createService(watcher, { getCheckoutSnapshotFacts, runGitFetch });
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
@@ -1890,6 +1897,7 @@ describe("WorkspaceGitService checkout observation", () => {
         comparisonBaseRef: "refs/heads/main",
         branchRemoteName: "origin",
         branchMergeRef: `refs/heads/${branch}`,
+        fetchRemotes: [],
         upstreamStatus: { state: "none" },
         pushTarget: null,
       } satisfies CheckoutSnapshotFacts;
@@ -2016,6 +2024,7 @@ describe("WorkspaceGitService checkout observation", () => {
       remoteUrl: REMOTE_URL,
       branchRemoteName: "origin",
       branchMergeRef: `refs/heads/${path.basename(cwd)}`,
+      fetchRemotes: [],
       upstreamStatus: { state: "none" } as const,
     }));
     const getCheckoutStatus = vi.fn(async (cwd: string) =>
@@ -2023,14 +2032,20 @@ describe("WorkspaceGitService checkout observation", () => {
     );
     const fetchResults = [
       {
+        failures: [],
         changes: [],
         remoteRefs: new Set(["origin/main", `origin/${branchA}`, `origin/${branchB}`]),
       },
       {
+        failures: [],
         changes: [{ kind: "deleted" as const, ref: `origin/${branchA}`, beforeOid: "a" }],
         remoteRefs: new Set(["origin/main", `origin/${branchB}`]),
       },
-      { changes: [], remoteRefs: new Set(["origin/main", `origin/${branchB}`, "origin/other"]) },
+      {
+        failures: [],
+        changes: [],
+        remoteRefs: new Set(["origin/main", `origin/${branchB}`, "origin/other"]),
+      },
     ];
     const runGitFetch = vi.fn(async () => ({
       ...fetchResults[Math.min(runGitFetch.mock.calls.length - 1, fetchResults.length - 1)]!,
@@ -2112,6 +2127,7 @@ describe("WorkspaceGitService checkout observation", () => {
         comparisonBaseRef: "origin/main",
         branchRemoteName: "origin",
         branchMergeRef: `refs/heads/${branch}`,
+        fetchRemotes: [],
         upstreamStatus: { state: "tracked", upstreamRef: `refs/remotes/origin/${branch}` },
         pushTarget: null,
       } satisfies CheckoutSnapshotFacts;
@@ -2206,8 +2222,9 @@ describe("WorkspaceGitService checkout observation", () => {
       upstreamStatus: facts.upstreamStatus,
     }));
     const fetchResults = [
-      { changes: [], remoteRefs: new Set(["origin/HEAD", "origin/main"]) },
+      { failures: [], changes: [], remoteRefs: new Set(["origin/HEAD", "origin/main"]) },
       {
+        failures: [],
         changes: [
           { kind: "moved" as const, ref: "origin/HEAD", beforeOid: "a", afterOid: "b" },
           { kind: "moved" as const, ref: "origin/main", beforeOid: "a", afterOid: "b" },
@@ -2215,6 +2232,7 @@ describe("WorkspaceGitService checkout observation", () => {
         remoteRefs: new Set(["origin/HEAD", "origin/main"]),
       },
       {
+        failures: [],
         changes: [{ kind: "deleted" as const, ref: "origin/HEAD", beforeOid: "b" }],
         remoteRefs: new Set(["origin/main"]),
       },
@@ -2294,6 +2312,7 @@ describe("WorkspaceGitService checkout observation", () => {
         comparisonBaseRef: "origin/main",
         branchRemoteName: "origin",
         branchMergeRef: `refs/heads/${branch}`,
+        fetchRemotes: [],
         upstreamStatus: { state: "none" },
       } satisfies CheckoutSnapshotFacts;
     });
@@ -2301,8 +2320,8 @@ describe("WorkspaceGitService checkout observation", () => {
       createCheckoutStatus(cwd, { currentBranch: cwd === WORKTREE_A ? branchA : branchB }),
     );
     const fetchResults = [
-      { changes: [], remoteRefs: new Set(["origin/main"]) },
-      { changes: [], remoteRefs: new Set(["origin/main", `origin/${branchA}`]) },
+      { failures: [], changes: [], remoteRefs: new Set(["origin/main"]) },
+      { failures: [], changes: [], remoteRefs: new Set(["origin/main", `origin/${branchA}`]) },
     ];
     const runGitFetch = vi.fn(async () => ({
       ...fetchResults[Math.min(runGitFetch.mock.calls.length - 1, fetchResults.length - 1)]!,
@@ -2598,7 +2617,7 @@ describe("WorkspaceGitService checkout observation", () => {
     const fetch = createDeferred<void>();
     const runGitFetch = vi.fn(async () => {
       await fetch.promise;
-      return { changes: [], error: null };
+      return { changes: [], failures: [] };
     });
     const commonGitDir = path.resolve("/tmp/paseo-shared-repository.git");
     const worktrees = Array.from({ length: 10 }, (_, index) =>

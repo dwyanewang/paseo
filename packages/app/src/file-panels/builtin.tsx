@@ -67,6 +67,7 @@ function ImagePanel({ file }: BuiltinFilePanelProps) {
     <ImagePreview
       uri={url.url}
       fileName={file.name}
+      suggestedFileName={file.name}
       attachment={null}
       testID="image-file-preview"
     />

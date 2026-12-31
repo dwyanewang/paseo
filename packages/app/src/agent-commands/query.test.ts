@@ -1,6 +1,6 @@
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
-import { fetchQueryOptions } from "@/data/query";
+import { withFreshness } from "@/data/query";
 import {
   agentCommandsQueryKey,
   agentCommandsQueryRoot,
@@ -20,7 +20,7 @@ it("reuses fresh commands and keeps stale commands during a shared refresh and f
   const refresh = new Promise<string[]>((resolve) => {
     resolveRefresh = resolve;
   });
-  const options = fetchQueryOptions({
+  const options = withFreshness({
     ...agentCommandQueryPolicy,
     staleTimeMs: agentCommandQueryPolicy.staleTime,
     dataShape: "value",
@@ -220,7 +220,7 @@ it("retains draft commands while checkout invalidation refreshes the catalog", a
   });
   const observer = new QueryObserver(
     client,
-    fetchQueryOptions({
+    withFreshness({
       queryKey: key,
       dataShape: "value",
       immutableWhen: () => true,
