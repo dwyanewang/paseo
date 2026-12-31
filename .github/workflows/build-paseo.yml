@@ -156,21 +156,29 @@ jobs:
           (cd packages/app && APP_VARIANT=production npx expo prebuild --platform android --no-install)
           node ../control/dwyanewang/configure-android-build.mjs --build-root "$PWD" --metro-workers 2 --hermes-profile local-balanced
 
-      - name: Bundle JavaScript and assemble Android ARM64 release
+      # Keep the Hermes memory peak separate from native compilation.
+      - name: Bundle Android JavaScript with Metro and Hermes
         if: matrix.target == 'android-arm64'
         working-directory: product/packages/app/android
-        env:
+        env: &android-release
           APP_VARIANT: production
           NODE_ENV: production
         run: |
           set -euo pipefail
-          common=(--console=plain --no-daemon --no-parallel -PreactNativeArchitectures=arm64-v8a)
-          # Keep the Hermes memory peak separate from native compilation.
-          ./gradlew :app:createBundleReleaseJsAndAssets --rerun "${common[@]}" --max-workers=1 \
+          ./gradlew :app:createBundleReleaseJsAndAssets --rerun --console=plain --no-daemon \
+            --no-parallel -PreactNativeArchitectures=arm64-v8a --max-workers=1 \
             "-Dorg.gradle.jvmargs=-Xmx2g -XX:MaxMetaspaceSize=768m"
           mapfile -t bundles < <(find app/build/generated/assets -type f -name index.android.bundle -size +0c)
           test "${#bundles[@]}" -eq 1
-          ./gradlew :app:assembleRelease "${common[@]}" --max-workers=2 \
+
+      - name: Compile native modules and assemble Android ARM64 APK
+        if: matrix.target == 'android-arm64'
+        working-directory: product/packages/app/android
+        env: *android-release
+        run: |
+          set -euo pipefail
+          ./gradlew :app:assembleRelease --console=plain --no-daemon \
+            --no-parallel -PreactNativeArchitectures=arm64-v8a --max-workers=2 \
             "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1024m" | tee "$RUNNER_TEMP/assemble.log"
           grep -Fx '> Task :app:createBundleReleaseJsAndAssets UP-TO-DATE' "$RUNNER_TEMP/assemble.log"
 
