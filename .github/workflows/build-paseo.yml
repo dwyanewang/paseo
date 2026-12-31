@@ -78,10 +78,37 @@ jobs:
           restore-keys: |
             electron-${{ runner.os }}-
 
+      - name: Prepare Android compiler cache
+        if: matrix.target == 'android-arm64'
+        id: compiler
+        env:
+          INPUT_HASH: ${{ hashFiles('product/package-lock.json', 'product/patches/**', 'product/packages/app/babel.config.js', 'product/packages/app/metro.config.cjs', 'product/packages/app/app.config.js') }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          # Keep ccache off PATH. React Native otherwise adds a second launcher of its own.
+          curl -fsSL --retry 3 -o ccache.tar.gz https://github.com/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4-linux-x86_64-glibc.tar.gz
+          echo '239cfd2344a3de92629c7a517fea55f6d81f72bfcfae16075e6415628a57202a  ccache.tar.gz' | sha256sum -c -
+          tar -xzf ccache.tar.gz --strip-components=1 ccache-4.14.4-linux-x86_64-glibc/ccache
+          echo "prefix=android-arm64-v1-$INPUT_HASH-" >> "$GITHUB_OUTPUT"
+
+      # Reuse individual translation units and Metro transforms. Each tool checks
+      # its source inputs again, including when restoring a previous product commit.
+      - name: Cache Android C++ objects and Metro transforms
+        if: matrix.target == 'android-arm64'
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ${{ runner.temp }}/ccache-data
+            ${{ runner.temp }}/metro-cache
+          key: ${{ steps.compiler.outputs.prefix }}${{ steps.request.outputs.sha }}
+          restore-keys: ${{ steps.compiler.outputs.prefix }}
+
       - name: Install dependencies and verify patches
         working-directory: product
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: ${{ matrix.target == 'android-arm64' && '1' || '' }}
+          NPM_CONFIG_PREFER_OFFLINE: ${{ matrix.target == 'android-arm64' }}
         run: |
           set -euo pipefail
           node ../control/dwyanewang/prepare-patched-dependencies.mjs validate --root "$PWD"
@@ -167,21 +194,28 @@ jobs:
         with:
           cache-read-only: false
 
-      # Keep the Hermes memory peak separate from native compilation.
+      # Keep Hermes and native compilation separate, reusing one Gradle JVM.
       - name: Bundle Android JavaScript with Metro and Hermes
         if: matrix.target == 'android-arm64'
         working-directory: product/packages/app/android
         env: &android-release
           APP_VARIANT: production
           NODE_ENV: production
+          TMPDIR: ${{ runner.temp }}
+          CCACHE_DIR: ${{ runner.temp }}/ccache-data
+          CCACHE_MAXSIZE: 1G
+          CCACHE_COMPILERCHECK: content
+          CMAKE_C_COMPILER_LAUNCHER: ${{ runner.temp }}/ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ${{ runner.temp }}/ccache
         run: |
           set -euo pipefail
           python3 "$GITHUB_WORKSPACE/control/dwyanewang/profile_actions_gradle.py" bundle \
-            ./gradlew :app:createBundleReleaseJsAndAssets --rerun --build-cache --console=plain --no-daemon \
-            --no-parallel -PreactNativeArchitectures=arm64-v8a --max-workers=1 \
-            "-Dorg.gradle.jvmargs=-Xmx2g -XX:MaxMetaspaceSize=768m" | tee "$RUNNER_TEMP/bundle.log"
+            ./gradlew :app:createBundleReleaseJsAndAssets --rerun --build-cache --console=plain --daemon \
+            --no-parallel -PreactNativeArchitectures=arm64-v8a --max-workers=3 \
+            "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1024m" | tee "$RUNNER_TEMP/bundle.log"
           grep -Fx '> Task :app:createBundleReleaseJsAndAssets' "$RUNNER_TEMP/bundle.log"
           awk '/^[0-9]+ actionable tasks?:/' "$RUNNER_TEMP/bundle.log" >> "$GITHUB_STEP_SUMMARY"
+          if [[ -d "$TMPDIR/metro-cache" ]]; then du -sh "$TMPDIR/metro-cache"; fi
           mapfile -t bundles < <(find app/build/generated/assets -type f -name index.android.bundle -size +0c)
           test "${#bundles[@]}" -eq 1
 
@@ -191,12 +225,14 @@ jobs:
         env: *android-release
         run: |
           set -euo pipefail
+          "$RUNNER_TEMP/ccache" --zero-stats
           python3 "$GITHUB_WORKSPACE/control/dwyanewang/profile_actions_gradle.py" assemble \
-            ./gradlew :app:assembleRelease --build-cache --console=plain --no-daemon \
+            ./gradlew :app:assembleRelease --build-cache --console=plain --daemon \
             --no-parallel -PreactNativeArchitectures=arm64-v8a --max-workers=3 \
             "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1024m" | tee "$RUNNER_TEMP/assemble.log"
           grep -Fx '> Task :app:createBundleReleaseJsAndAssets UP-TO-DATE' "$RUNNER_TEMP/assemble.log"
           awk '/^[0-9]+ actionable tasks?:/' "$RUNNER_TEMP/assemble.log" >> "$GITHUB_STEP_SUMMARY"
+          "$RUNNER_TEMP/ccache" --show-stats | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Verify Android package and signing certificate
         if: matrix.target == 'android-arm64'

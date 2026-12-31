@@ -47,8 +47,10 @@ $paseoArgs = @('--github-actions', '--build-root', $paseoProduct, '--run-id', $p
   模板调试签名和 `sh.paseo` 包名。覆盖安装要求新旧 APK 签名一致。
 - GitHub 按 ref 隔离缓存。保持固定构建分支以跨请求复用 npm、Electron 和 Gradle 缓存。
   `setup-gradle` 在这个非默认分支上显式允许写入，两段 Gradle 命令都启用 `--build-cache`。
-  第一段强制生成当次 JS bundle（Metro 3 workers，Gradle 1 worker），第二段要求 bundle
-  为 UP-TO-DATE（Gradle 3 workers）。两段每分钟输出进度，在 Actions 摘要记录耗时、
+  两阶段共用一个 4 GiB 堆的 Gradle daemon，最多 3 个 Gradle worker。第一段强制生成当次
+  JS bundle（Metro 3 workers），第二段要求 bundle 为 UP-TO-DATE。另存 Metro 转换缓存和
+  ccache 编译缓存。锁文件、补丁或打包配置变化时更新缓存前缀，其他提交可按前缀恢复，
+  由 Metro 和 ccache 校验每个输入。两段每分钟输出进度，在 Actions 摘要记录耗时、
   整台 runner 的 CPU、内存、可用磁盘采样和 Gradle 任务统计。用不同 ID、同一产品 SHA
   连续构建时，等第一轮缓存保存完成后再提交第二轮，比较 from cache 数量和总耗时。
 - 单端失败时另一端继续执行。按失败步骤定位并修复后用新 ID 构建。同一提交可在 Actions 页面
