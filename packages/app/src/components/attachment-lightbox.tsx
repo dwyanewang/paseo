@@ -4,6 +4,8 @@ import { Fragment, type ReactNode, useCallback, useEffect, useMemo, useState } f
 import { Pressable, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import ChevronLeft from "lucide-react-native/icons/chevron-left";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { useTranslation } from "react-i18next";
 import type { AttachmentMetadata } from "@/attachments/types";
 import {
@@ -29,9 +31,19 @@ export type ImageLightboxSource =
   | { type: "attachment"; metadata: AttachmentMetadata }
   | { type: "uri"; uri: string; contentSize?: ViewportSize; suggestedFileName?: string | null };
 
+export interface ImageLightboxPaging {
+  index: number;
+  count: number;
+  onSelect: (index: number) => void;
+}
+
 interface AttachmentLightboxProps {
   source: ImageLightboxSource | null;
   onClose: () => void;
+  /** Shown under the image. */
+  title?: string;
+  /** Previous and next controls, with the arrow keys on the web and a "2 / 3" position. */
+  paging?: ImageLightboxPaging;
 }
 
 const ModalToastRoot = isNative ? ToastProvider : Fragment;
@@ -58,7 +70,28 @@ function LightboxCloseButton({ label, onClose }: { label: string; onClose: () =>
   );
 }
 
-export function AttachmentLightbox({ source, onClose }: AttachmentLightboxProps) {
+function handleLightboxKeyDown(
+  event: KeyboardInputEvent,
+  options: { onClose: () => void; paging: ImageLightboxPaging | undefined },
+): boolean {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    options.onClose();
+    return true;
+  }
+  const { paging } = options;
+  if (!paging || paging.count <= 1 || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) {
+    return false;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  const next = paging.index + (event.key === "ArrowLeft" ? -1 : 1);
+  if (next >= 0 && next < paging.count) paging.onSelect(next);
+  return true;
+}
+
+export function AttachmentLightbox({ source, onClose, title, paging }: AttachmentLightboxProps) {
   const metadata = source?.type === "attachment" ? source.metadata : null;
   const attachmentPreview = useAttachmentPreviewUrl(metadata);
   const image: AttachmentPreviewUrl =
@@ -83,16 +116,9 @@ export function AttachmentLightbox({ source, onClose }: AttachmentLightboxProps)
   useEffect(() => {
     if (source !== null && !panelActive) onClose();
   }, [onClose, panelActive, source]);
-
   const handleOverlayKeyDown = useCallback(
-    (event: KeyboardInputEvent) => {
-      if (event.key !== "Escape") return false;
-      event.preventDefault();
-      event.stopPropagation();
-      onClose();
-      return true;
-    },
-    [onClose],
+    (event: KeyboardInputEvent) => handleLightboxKeyDown(event, { onClose, paging }),
+    [onClose, paging],
   );
   const overlayHandle = useOverlayRegistration({
     keys: ["Escape"],
@@ -108,34 +134,39 @@ export function AttachmentLightbox({ source, onClose }: AttachmentLightboxProps)
   }
 
   const body = (
-    <LightboxModalBody
-      metadata={metadata}
-      contentSize={contentSize}
-      failed={failed}
-      onClose={onClose}
-      onImageError={handleImageError}
-      suggestedFileName={suggestedFileName}
-      url={url}
-    />
+    <View ref={overlayHandle.ref} tabIndex={isWeb ? -1 : undefined} style={styles.root}>
+      <LightboxModalBody
+        metadata={metadata}
+        contentSize={contentSize}
+        failed={failed}
+        onClose={onClose}
+        onImageError={handleImageError}
+        suggestedFileName={suggestedFileName}
+        url={url}
+      />
+      <LightboxPagingOverlay paging={paging} title={title} />
+    </View>
   );
   return (
     <OverlayLayerProvider layer={modalLayer}>
       <Modal transparent animationType="fade" statusBarTranslucent visible onRequestClose={onClose}>
-        <View style={styles.root}>
-          {/* The modal draws over the whole window: its insets are the window's, not the ones left
-              where the image was opened (inside a sheet tab, the bottom one is already spent). */}
-          <WindowSafeArea>
-            <ModalToastRoot>
-              <WindowChromeRootRegion corners="both">
-                <View ref={overlayHandle.ref} tabIndex={isWeb ? -1 : undefined} style={styles.root}>
-                  {body}
-                </View>
-              </WindowChromeRootRegion>
-            </ModalToastRoot>
-          </WindowSafeArea>
-        </View>
+        <LightboxWindow>{body}</LightboxWindow>
       </Modal>
     </OverlayLayerProvider>
+  );
+}
+
+function LightboxWindow({ children }: { children: ReactNode }) {
+  return (
+    <View style={styles.root}>
+      {/* The modal draws over the whole window: its insets are the window's, not the ones left
+              where the image was opened (inside a sheet tab, the bottom one is already spent). */}
+      <WindowSafeArea>
+        <ModalToastRoot>
+          <WindowChromeRootRegion corners="both">{children}</WindowChromeRootRegion>
+        </ModalToastRoot>
+      </WindowSafeArea>
+    </View>
   );
 }
 
@@ -223,6 +254,73 @@ function LightboxImageArea({
   );
 }
 
+function LightboxPagingButton({ dir, paging }: { dir: -1 | 1; paging: ImageLightboxPaging }) {
+  const { t } = useTranslation();
+  const disabled = dir < 0 ? paging.index <= 0 : paging.index >= paging.count - 1;
+  const PagingIcon = dir < 0 ? ChevronLeft : ChevronRight;
+  const accessibilityState = useMemo(() => ({ disabled }), [disabled]);
+  const onPress = useCallback(() => {
+    if (!disabled) paging.onSelect(paging.index + dir);
+  }, [dir, disabled, paging]);
+  const style = useCallback(
+    ({ hovered, pressed }: { hovered?: boolean; pressed: boolean }) => [
+      styles.pagingButton,
+      dir < 0 ? styles.pagingButtonLeft : styles.pagingButtonRight,
+      hovered || pressed ? styles.pagingButtonHighlighted : null,
+      disabled ? styles.pagingButtonDisabled : null,
+    ],
+    [dir, disabled],
+  );
+  return (
+    <Pressable
+      accessibilityLabel={t(
+        dir < 0 ? "message.attachments.previousImage" : "message.attachments.nextImage",
+      )}
+      accessibilityRole="button"
+      accessibilityState={accessibilityState}
+      disabled={disabled}
+      hitSlop={8}
+      onPress={onPress}
+      style={style}
+      testID={dir < 0 ? "attachment-lightbox-previous" : "attachment-lightbox-next"}
+    >
+      <PagingIcon size={styles.pagingIcon.width} color={styles.pagingIcon.color} />
+    </Pressable>
+  );
+}
+
+function LightboxPagingOverlay({
+  paging,
+  title,
+}: {
+  paging?: ImageLightboxPaging;
+  title?: string;
+}) {
+  const { t } = useTranslation();
+  const canPage = paging !== undefined && paging.count > 1;
+  const position = canPage
+    ? t("message.attachments.imagePosition", { current: paging.index + 1, total: paging.count })
+    : null;
+  return (
+    <>
+      {canPage ? <LightboxPagingButton dir={-1} paging={paging} /> : null}
+      {canPage ? <LightboxPagingButton dir={1} paging={paging} /> : null}
+      {title || position ? (
+        <View pointerEvents="none" style={styles.caption} testID="attachment-lightbox-caption">
+          {title ? (
+            <Text numberOfLines={1} style={styles.captionTitle}>
+              {title}
+            </Text>
+          ) : null}
+          {position ? <Text style={styles.captionPosition}>{position}</Text> : null}
+        </View>
+      ) : null}
+    </>
+  );
+}
+
+const PAGING_BUTTON_SIZE = 40;
+
 const styles = StyleSheet.create((theme) => ({
   root: {
     flex: 1,
@@ -265,5 +363,39 @@ const styles = StyleSheet.create((theme) => ({
   errorText: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
+  },
+  pagingButton: {
+    position: "absolute",
+    top: "50%",
+    marginTop: -PAGING_BUTTON_SIZE / 2,
+    width: PAGING_BUTTON_SIZE,
+    height: PAGING_BUTTON_SIZE,
+    borderRadius: PAGING_BUTTON_SIZE / 2,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: theme.colors.surface2,
+    zIndex: 1,
+  },
+  pagingButtonLeft: { left: theme.spacing[2] },
+  pagingButtonRight: { right: theme.spacing[2] },
+  pagingButtonHighlighted: { backgroundColor: theme.colors.surface3 },
+  pagingButtonDisabled: { opacity: 0.35 },
+  pagingIcon: { width: theme.iconSize.md, color: theme.colors.foreground },
+  caption: {
+    position: "absolute",
+    left: theme.spacing[4],
+    right: theme.spacing[4],
+    bottom: theme.spacing[4],
+    alignItems: "center",
+    gap: theme.spacing[1],
+  },
+  captionTitle: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.sm,
+    textAlign: "center",
+  },
+  captionPosition: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
   },
 }));
