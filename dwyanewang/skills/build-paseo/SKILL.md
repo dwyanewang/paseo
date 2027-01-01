@@ -16,6 +16,8 @@ description: /build-paseo 在本机合并、审查并解决冲突，默认由 Gi
 请求目录的 `release-notes.md`，审查或解决冲突后在续跑前修订。重打包时说明原因和更新建议。
 跟踪本次请求到双端构建和 `publish-release` 完成，核对发行标签的产品 SHA 和三个附件，
 给出公开 Release、APK、ZIP、校验文件和 Actions 链接。
+构建请求推送后建立每 5 分钟运行一次的 MCP heartbeat。每轮只读取一次该请求 SHA 对应的 Actions run、job 和 step 状态。
+run 尚未出现或仍在运行时保留 heartbeat。到终态后核对结果与 Release，删除 heartbeat 并汇报。
 只要求合并时按用户要求停在提交构建请求之前。
 
 用户明确要求 Linux 本地构建、服务端、三端或仅本地测试叠加时按原 Linux 流程执行。

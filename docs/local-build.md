@@ -63,6 +63,9 @@ $paseoArgs = @('--github-actions', '--build-root', $paseoProduct, '--run-id', $p
   选中的回归测试、Electron 导出和交叉打包。Android 任务用 JDK 21、Expo prebuild 和 Gradle
   打包 arm64-v8a Release，校验 JS bundle、原生库及 APK 签名。沿用本地构建的 Expo
   模板调试签名和 `sh.paseo` 包名。覆盖安装要求新旧 APK 签名一致。
+- 构建请求推送后建立每 5 分钟运行一次的 MCP heartbeat，提示中绑定本次请求 SHA 和 Actions run。
+  每次 heartbeat 只查询一次 run、jobs 和 steps，记录阶段进展、失败或重试状态。run 尚未出现或仍在运行时保留 heartbeat。
+  到终态后停止轮询，成功时核对 Release 标签、产品 SHA 和附件，随后删除 heartbeat 并交付结果。
 - GitHub 按 ref 隔离缓存。固定分支跨请求复用 npm 下载、Electron 和 Gradle 缓存。锁文件
   变化时恢复旧 npm 下载和 C++ 对象，由 npm 和 ccache 校验内容。Metro 按转换配置恢复，
   当次强制生成 Hermes bundle 后立即保存。原生库合并后立即保存 ccache，再执行 R8 和组装。
